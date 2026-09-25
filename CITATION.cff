@@ -5,8 +5,8 @@ type: software
 authors:
   - family-names: Rafieyan
     given-names: Saeed
-    # affiliation: "<your institute>"
-    # orcid: "https://orcid.org/0000-0000-0000-0000"
+    affiliation: "Institute of Physical Chemistry, Polish Academy of Sciences"
+    orcid: "https://orcid.org/0000-0002-3018-3683"
 version: 0.1.0
 date-released: 2026-09-25
 license: Apache-2.0

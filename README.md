@@ -428,4 +428,4 @@ You may use, modify and redistribute it, including commercially. If you redistri
 
 The software is provided "as is", without warranty.
 
-Copyright 2026 Saeed Rafieyan.
+Copyright 2026 Saeed Rafieyan ([ORCID 0000-0002-3018-3683](https://orcid.org/0000-0002-3018-3683)), Institute of Physical Chemistry, Polish Academy of Sciences.
