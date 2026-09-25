@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "organoca"
+version = "0.1.0"
+description = "Automated Fluo-4 calcium-imaging analysis of organoids: cell detection, background correction, dF/F0, event detection, statistics and an interactive napari viewer"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "nd2>=0.11",
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "scikit-image>=0.24",
+    "pandas>=2.2",
+    "openpyxl>=3.1",
+    "matplotlib>=3.9",
+    "tifffile>=2024.1",
+    "statsmodels>=0.14",
+    "cellpose>=4.0",
+    "napari>=0.6",
+    "pyqt6>=6.7",
+]
+
+[project.scripts]
+organoca = "organoca.__main__:main"
+
+[tool.setuptools]
+packages = ["organoca"]

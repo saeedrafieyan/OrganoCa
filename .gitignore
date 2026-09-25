@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+
+# Microscope data and analysis output - unpublished, never commit
+Images/
+results/
+*.nd2
+*.tif
+*.tiff
+*.npz
+*.xlsx
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
