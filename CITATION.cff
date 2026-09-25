@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use OrganoCa in your research, please cite it using the metadata below."
+title: "OrganoCa: automated calcium-imaging analysis of organoids"
+type: software
+authors:
+  - family-names: Rafieyan
+    given-names: Saeed
+    # affiliation: "<your institute>"
+    # orcid: "https://orcid.org/0000-0000-0000-0000"
+version: 0.1.0
+date-released: 2026-09-25
+license: Apache-2.0
+repository-code: "https://github.com/saeedrafieyan/OrganoCa"
+abstract: >-
+  OrganoCa analyses Fluo-4 calcium-imaging time series of organoids (Nikon
+  .nd2) for every cell in the field of view. It performs drift correction,
+  sample outlining, Cellpose-based cell detection, background correction from
+  the medium around the sample, dF/F0 with a bleach-following baseline,
+  noise-scaled event detection with a false-event estimate, per-cell and
+  per-recording metrics, group statistics and figures, and provides an
+  interactive napari viewer.
+keywords:
+  - calcium imaging
+  - Fluo-4
+  - organoids
+  - neurons
+  - image analysis
+  - Cellpose
+  - napari
+# After the first Zenodo release, add the concept DOI (it always points to the latest version):
+# doi: 10.5281/zenodo.XXXXXXX

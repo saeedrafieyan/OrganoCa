@@ -45,6 +45,9 @@ def _params(a) -> tuple[Params, RankParams]:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="organoca", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    from . import __version__
+
+    ap.add_argument("--version", action="version", version=f"OrganoCa {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     r = sub.add_parser("run", help="process .nd2 files / folders")

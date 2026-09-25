@@ -2,6 +2,11 @@
 
 **Automated calcium-imaging analysis of organoids (Fluo-4, Nikon `.nd2`).**
 
+![version](https://img.shields.io/badge/version-0.1.0-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-green)
+<!-- After the first Zenodo release, add the DOI badge Zenodo gives you here -->
+
+> **Using OrganoCa in your research? Please cite it** (see [How to cite](#12-how-to-cite)).
+
 OrganoCa automates the usual manual FIJI workflow, and does it for **every cell in the field** instead of a few hand-drawn ROIs:
 
 1. Draw ROIs on cells and on a background area.
@@ -39,6 +44,9 @@ It also detects calcium events, computes per-cell and per-recording metrics, com
 9. [How the numbers are computed](#9-how-the-numbers-are-computed)
 10. [Tips and troubleshooting](#10-tips-and-troubleshooting)
 11. [Acknowledgements](#11-acknowledgements)
+12. [How to cite](#12-how-to-cite)
+13. [Versions](#13-versions)
+14. [License](#14-license)
 
 ---
 
@@ -281,6 +289,7 @@ python -m organoca run <folders or .nd2 files> [--out results] [options]
 python -m organoca reanalyze <results folder> [analysis and ranking options]
 python -m organoca summarize <results folder>
 python -m organoca view [file.nd2] [--out results]
+python -m organoca --version
 ```
 
 | Command | What it does |
@@ -384,3 +393,39 @@ OrganoCa builds on:
 - scikit-image, SciPy, pandas, statsmodels and matplotlib
 
 The event and background methods are standard calcium-imaging practice: ΔF/F0 with a running baseline, and noise-scaled peak detection.
+
+---
+
+## 12. How to cite
+
+If OrganoCa contributed to a publication, thesis, poster or report, please cite it.
+
+> Rafieyan S. (2026). *OrganoCa: automated calcium-imaging analysis of organoids* (version 0.1.0) [Computer software]. https://github.com/saeedrafieyan/OrganoCa
+<!-- After the first Zenodo release, add: https://doi.org/10.5281/zenodo.XXXXXXX -->
+
+- Always state the **version** you used (`organoca --version`), and cite the DOI of that version.
+- On GitHub, **"Cite this repository"** in the right-hand sidebar gives the citation in APA or BibTeX; it comes from [`CITATION.cff`](CITATION.cff).
+- For the Methods section, the per-recording `params.json` records every setting used.
+- Please also cite the tools OrganoCa builds on, especially **Cellpose** (Stringer et al., *Nat Methods* 2021; Pachitariu et al., *Nat Methods* 2025) and **napari**.
+
+## 13. Versions
+
+OrganoCa uses [Semantic Versioning](https://semver.org) (MAJOR.MINOR.PATCH):
+- **MAJOR:** changes that can alter results or break existing workflows.
+- **MINOR:** new features.
+- **PATCH:** bug fixes.
+
+Each release is a git tag (`v0.1.0`, …) with a GitHub Release. Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
+
+## 14. License
+
+OrganoCa is released under the **Apache License 2.0**; see [`LICENSE`](LICENSE).
+
+You may use, modify and redistribute it, including commercially. If you redistribute OrganoCa or software derived from it, you must:
+- keep the copyright notice and the licence;
+- keep the [`NOTICE`](NOTICE) file and show its attribution;
+- state any changes you made.
+
+The software is provided "as is", without warranty.
+
+Copyright 2026 Saeed Rafieyan.
