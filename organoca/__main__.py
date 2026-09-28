@@ -4,6 +4,8 @@
     python -m organoca reanalyze results --k-sigma 3     new thresholds, no re-reading of .nd2
     python -m organoca summarize results                 group figures + statistics
     python -m organoca view path/to/file.nd2             interactive viewer
+    python -m organoca compare                           compare two processed recordings (window)
+    python -m organoca compare A B --results results     ... or directly, without the window
 """
 from __future__ import annotations
 
@@ -44,6 +46,13 @@ def _params(a) -> tuple[Params, RankParams]:
 
 
 def main(argv=None):
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles cannot print every character
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(prog="organoca", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     from . import __version__
 
@@ -83,6 +92,16 @@ def main(argv=None):
     v.add_argument("file", nargs="?", help="omit to choose a file in a dialog")
     v.add_argument("--out", default="results")
 
+    c = sub.add_parser("compare", help="compare two processed recordings (opens a window without A and B)")
+    c.add_argument("a", nargs="?", help="recording A: result folder, recording name or .nd2 file")
+    c.add_argument("b", nargs="?", help="recording B")
+    c.add_argument("--results", default="results", help="results folder that contains the processed recordings")
+    c.add_argument("--out", default=None, help="output folder (default: results/comparisons/<A>__vs__<B>)")
+    c.add_argument("--settings-from", choices=["A", "B", "default"], default="A",
+                   help="analysis settings applied to both recordings")
+    c.add_argument("--cells", choices=["responders", "all"], default="responders",
+                   help="cells included in the per-cell distributions")
+
     a = ap.parse_args(argv)
     if a.cmd == "run":
         p, rk = _params(a)
@@ -101,6 +120,17 @@ def main(argv=None):
         from .viewer import launch
 
         launch(Path(a.file) if a.file else None, Path(a.out))
+    elif a.cmd == "compare":
+        if a.a and a.b:
+            from .compare import CompareOptions, compare
+
+            r = compare(a.a, a.b, a.results, a.out, CompareOptions(settings_from=a.settings_from, cells=a.cells))
+            for w in r["warnings"]:
+                print("note:", w)
+        else:
+            from .compare_gui import launch_compare
+
+            launch_compare(Path(a.results), a.a)
 
 
 if __name__ == "__main__":

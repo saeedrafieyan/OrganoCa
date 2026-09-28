@@ -375,6 +375,9 @@ class ControlPanel(QWidget):
         outer.addWidget(self.info)
         self.btn_save = QPushButton("Save results, tables and figures")
         outer.addWidget(self.btn_save)
+        self.btn_compare = QPushButton("Compare with another recording...")
+        self.btn_compare.setToolTip("Open the comparison window with this recording as A")
+        outer.addWidget(self.btn_compare)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
@@ -397,6 +400,7 @@ class ControlPanel(QWidget):
         self.btn_detect.clicked.connect(app.run_detect)
         self.btn_measure.clicked.connect(app.run_measure)
         self.btn_save.clicked.connect(app.run_save)
+        self.btn_compare.clicked.connect(app.open_compare)
         self.btn_outline.clicked.connect(app.run_auto_outline)
         self.btn_apply.clicked.connect(app.run_apply_outline)
 
@@ -587,6 +591,15 @@ class App:
             self.status(f"outline applied: {int(self.s.labels.max())} cells {where}")
 
         self._run(job, done, "applying the outline and re-measuring ...")
+
+    def open_compare(self):
+        from .compare_gui import CompareWindow
+
+        if not (self.s.od / "traces.npz").exists():
+            self.status("save this recording first, then compare")
+            return
+        self._compare = CompareWindow(self.s.od.parent, preselect_a=self.s.od.name)
+        self._compare.show()
 
     def run_save(self):
         self.panel.read_params()

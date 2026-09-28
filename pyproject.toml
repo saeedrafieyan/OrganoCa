@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "organoca"
-version = "0.1.0"
+version = "0.2.0"
 description = "Automated Fluo-4 calcium-imaging analysis of organoids: cell detection, background correction, dF/F0, event detection, statistics and an interactive napari viewer"
 readme = "README.md"
 license = "Apache-2.0"

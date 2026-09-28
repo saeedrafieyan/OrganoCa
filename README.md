@@ -2,10 +2,10 @@
 
 **Automated calcium-imaging analysis of organoids (Fluo-4, Nikon `.nd2`).**
 
-![version](https://img.shields.io/badge/version-0.1.0-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-green)
+![version](https://img.shields.io/badge/version-0.2.0-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-green)
 <!-- After the first Zenodo release, add the DOI badge Zenodo gives you here -->
 
-> **Using OrganoCa in your research? Please cite it** (see [How to cite](#12-how-to-cite)).
+> **Using OrganoCa in your research? Please cite it** (see [How to cite](#13-how-to-cite)).
 
 OrganoCa automates the usual manual FIJI workflow, and does it for **every cell in the field** instead of a few hand-drawn ROIs:
 
@@ -39,14 +39,15 @@ It also detects calcium events, computes per-cell and per-recording metrics, com
 4. [Recommended workflow](#4-recommended-workflow)
 5. [The interactive viewer](#5-the-interactive-viewer)
 6. [All options explained](#6-all-options-explained)
-7. [Command-line reference](#7-command-line-reference)
-8. [Output files](#8-output-files)
-9. [How the numbers are computed](#9-how-the-numbers-are-computed)
-10. [Tips and troubleshooting](#10-tips-and-troubleshooting)
-11. [Acknowledgements](#11-acknowledgements)
-12. [How to cite](#12-how-to-cite)
-13. [Versions](#13-versions)
-14. [License](#14-license)
+7. [Comparing two recordings](#7-comparing-two-recordings)
+8. [Command-line reference](#8-command-line-reference)
+9. [Output files](#9-output-files)
+10. [How the numbers are computed](#10-how-the-numbers-are-computed)
+11. [Tips and troubleshooting](#11-tips-and-troubleshooting)
+12. [Acknowledgements](#12-acknowledgements)
+13. [How to cite](#13-how-to-cite)
+14. [Versions](#14-versions)
+15. [License](#15-license)
 
 ---
 
@@ -101,6 +102,7 @@ Put your recordings in a folder called `Images` inside the project (sub-folders 
 |---|---|---|
 | Analyse all recordings | `organoca_run_all.bat` | `.venv/Scripts/python.exe -m organoca run Images --out results` |
 | Open the viewer on one recording | drag an `.nd2` onto `organoca_view.bat` (or double-click it and choose a file) | `.venv/Scripts/python.exe -m organoca view "Images/<folder>/<file>.nd2"` |
+| Compare two processed recordings | `organoca_compare.bat`, or the **Compare with another recording…** button in the viewer | `.venv/Scripts/python.exe -m organoca compare` |
 | Re-analyse with new criteria (seconds) | – | `.venv/Scripts/python.exe -m organoca reanalyze results --k-sigma 4 --min-amplitude 10` |
 | Rebuild group figures and statistics | – | `.venv/Scripts/python.exe -m organoca summarize results` |
 
@@ -195,6 +197,7 @@ Open it with `organoca_view.bat`. It loads the recording and the saved results (
   3. Press **Apply outline / background**.
 - **Change the event criteria or ranking:** just change the value. Results update immediately.
 - **Save:** **Save results, tables and figures** writes the same files as a batch run, for this recording.
+- **Compare:** **Compare with another recording…** opens the comparison window (section 7) with this recording as A.
 
 Useful napari shortcuts:
 - `1` eraser, `2` paint, `4` fill, `5` pick a label, `6` pan/zoom (when a labels layer is selected)
@@ -273,7 +276,7 @@ Only controls which cells are boxed and listed (and `top_cells.csv`). It does **
 
 | Option | What it does |
 |---|---|
-| **Rank by** (`--rank-by`) | How cells are ordered: <br>• *Highest peak amplitude* (`max_amplitude_pct`): the biggest single event. <br>• *Most peaks* (`n_events`): number of events. <br>• *Highest event rate* (`event_rate_per_min`): events per minute. <br>• *Largest total activity* (`auc_pct_s_per_min`): area under the events, combining size, duration and number. <br>• *Highest signal-to-noise* (`max_snr`): the most clear-cut responses. <br>• *Highest mean amplitude* (`mean_amplitude_pct`): the average event size. <br>• *Highest max ΔF/F0* (`max_dff_pct`): the brightest moment. <br>• *Brightest* (`mean_F`): raw intensity. <br>• *Largest baseline decline* (`baseline_decline_pct`): the strongest slow decrease, i.e. a tonic response. |
+| **Rank by** (`--rank-by`) | How cells are ordered: <br>• *Highest peak amplitude* (`max_amplitude_pct`): the biggest single event. <br>• *Most peaks* (`n_events`): number of events. <br>• *Highest event rate* (`event_rate_per_min`): events per minute. <br>• *Largest total activity* (`auc_pct_s_per_min`): area under the events, combining size, duration and number. <br>• *Highest signal-to-noise* (`max_snr`): the most clear-cut responses. <br>• *Highest mean amplitude* (`mean_amplitude_pct`): the average event size. <br>• *Highest max ΔF/F0* (`max_dff_pct`): the brightest moment. <br>• *Brightest* (`mean_F`): raw intensity. <br>• *Largest absolute brightness increase* (`peak_increase_counts`): biggest rise in camera counts. <br>• *Brightest peak relative to background* (`peak_vs_bg`): (F − F<sub>bg</sub>)/F<sub>bg</sub> at the peak. <br>• *Largest baseline decline* (`baseline_decline_pct`): the strongest slow decrease, i.e. a tonic response. |
 | **Only cells with value ≥** (`--min-value`) | A threshold in the unit of the chosen metric. For example, rank by peak amplitude with 50 shows only cells with a peak of at least 50% ΔF/F0. |
 | **Show top N** (`--top-n`) | How many boxes to show; 0 means all cells that pass. |
 | **Responders only** | Rank only responding cells. Untick it to include silent cells, for example when ranking by brightness. |
@@ -282,13 +285,86 @@ Boxes are numbered by rank and coloured from red (lower) to yellow (higher).
 
 ---
 
-## 7. Command-line reference
+## 7. Comparing two recordings
+
+Use this to compare **any two processed recordings** in detail, for example one without and one with stimulation. It answers questions such as: *"After stimulation fewer cells respond, but do the responding cells shine more strongly?"*
+
+### How to start it
+
+- Double-click **`organoca_compare.bat`**, or
+- press **Compare with another recording…** in the viewer (the current recording becomes A), or
+- run `python -m organoca compare "<recording A>" "<recording B>"` to skip the window.
+
+### The window
+
+1. **Results folder:** where the processed recordings are (default `results`).
+2. **A** and **B:** choose the two recordings. Each entry shows its condition, day and number of cells. A is the reference (e.g. without stimulation); B is compared with A (e.g. with stimulation). By default a control is chosen as A and a stimulated recording as B.
+3. **Analysis settings for both:** both recordings are **re-analysed with the same event criteria**, taken from A's saved settings, B's, or the program defaults. The cells and outlines you saved are kept.
+4. **Cells in the distributions:**
+   - *responding cells only* (default) answers "how strongly do the cells that respond, respond?";
+   - *all cells* includes silent cells too.
+
+   The counts always use all cells.
+5. **Compare** (about 10–30 s). The results appear in tabs and are saved to `results/comparisons/<A>__vs__<B>/`. **Open output folder** opens it.
+
+### What is compared
+
+**How many cells respond:**
+- cells analysed, responding cells and fraction responding (with Fisher's exact test and odds ratio);
+- events, events / cell / min, activity per cell, synchrony, network bursts, and the estimated false-event rate.
+
+**How strongly the cells shine**, per cell, measured three ways:
+
+| Measure | Meaning | When to trust it |
+|---|---|---|
+| **Peak ΔF/F0 (%)** | Largest rise relative to the cell's own baseline. | Always. It is independent of laser power, exposure and dye loading, so it is the main measure. |
+| **Peak increase (counts)** | Largest rise above baseline, in camera counts (background-corrected). | Only if both recordings used **identical imaging settings**. |
+| **Peak brightness / background** | Brightest moment of the cell relative to the background, (F − F<sub>bg</sub>) / F<sub>bg</sub>. | Largely independent of illumination, but affected by the camera offset. Treat it as supporting evidence. |
+
+Plus: mean event ΔF/F0, baseline brightness (counts), events per cell, events / min, activity AUC, event duration (FWHM), baseline decline, and the amplitude of every single event.
+
+For each measure you get:
+- n, median and IQR for A and B;
+- the **ratio of medians** (B / A);
+- **Cliff's δ**: the effect size, from −1 (every A cell higher) to +1 (every B cell higher). |δ| < 0.15 is negligible, < 0.33 small, < 0.47 medium, and larger values are large;
+- the **Mann–Whitney p**, Holm-corrected for the number of measures.
+
+### Automatic checks
+
+- **Imaging settings:** exposure, gain, binning, laser line and power, zoom and objective are read from both `.nd2` files. If they differ, you get a warning, and the absolute-brightness panels are marked *"not directly comparable"*.
+- **Different saved analysis settings:** reported; both recordings are re-analysed with the same settings anyway.
+- **Fewer than 5 responding cells** in a recording: warns that its distributions are unreliable.
+
+> **Statistics note:** cell-level p-values compare the cells of *these two recordings*. Cells of one organoid are not independent samples of a condition. To conclude that a *condition* changes the response, compare several recordings per group (`organoca summarize`).
+
+### Figures (`figures/`, PNG and PDF)
+
+| File | Content |
+|---|---|
+| `compare_count_vs_intensity` | **Key figure:** fraction of responding cells next to the three brightness measures (violin + every cell, median and IQR, p and δ). |
+| `compare_maps` | Both recordings side by side; responding cells coloured by peak ΔF/F0 on the **same colour scale**; silent cells outlined in grey. |
+| `compare_traces` | Responding cells of A and of B (grey, with a black mean), and both means ± SEM overlaid. |
+| `compare_distributions` | All ten per-cell measures as violins with statistics. |
+| `compare_cumulative` | Cumulative distributions of the three brightness measures; a curve further to the right means brighter cells. |
+
+### Tables
+
+| File | Content |
+|---|---|
+| `comparison.xlsx` | Sheets: recordings, counts, cell statistics, all cells of A, all cells of B, notes (warnings), settings. |
+| `comparison_counts.csv`, `comparison_cell_statistics.csv` | The two statistics tables. |
+| `comparison_info.json` | Which recordings, options, analysis settings, imaging settings and warnings. |
+
+---
+
+## 8. Command-line reference
 
 ```text
 python -m organoca run <folders or .nd2 files> [--out results] [options]
 python -m organoca reanalyze <results folder> [analysis and ranking options]
 python -m organoca summarize <results folder>
 python -m organoca view [file.nd2] [--out results]
+python -m organoca compare [A B] [--results results] [--settings-from A|B|default] [--cells responders|all] [--out folder]
 python -m organoca --version
 ```
 
@@ -298,12 +374,13 @@ python -m organoca --version
 | `reanalyze` | Re-runs only the analysis (section 6.3) and ranking (section 6.4) on the saved intensity matrices. Takes seconds per recording; the `.nd2` files aren't needed. |
 | `summarize` | Rebuilds `recordings_summary.csv`, `group_statistics.csv` and the group figures, including corrections from `samples.csv`. |
 | `view` | Opens the interactive viewer. Without a file, a file dialog opens. |
+| `compare` | Compares two processed recordings (section 7). Without A and B, the comparison window opens. A and B can be result-folder names, result folders or the original `.nd2` files. |
 
 Run `python -m organoca run --help` for every flag and its default.
 
 ---
 
-## 8. Output files
+## 9. Output files
 
 ### Per recording: `results/<recording name>/`
 
@@ -312,7 +389,7 @@ Run `python -m organoca run --help` for every flag and its default.
 | `results.xlsx` | Everything below as Excel sheets (summary, cells, top cells, events, raw intensity, ΔF/F0, parameters). |
 | `raw_intensity.csv` | The **FIJI Multi-measure equivalent**: one row per time point, one column per cell, plus a `Background` column. |
 | `dff_percent.csv` | ΔF/F0 (%) of every cell in every frame. |
-| `cells.csv` | One row per cell: position, area, brightness, QC, number of events, event rate, mean / max amplitude, FWHM, rise and decay time, AUC, SNR, baseline decline, responder yes/no. |
+| `cells.csv` | One row per cell: position, area, brightness (raw; background-corrected baseline and peak in counts; peak relative to background), QC, number of events, event rate, mean / max amplitude, FWHM, rise and decay time, AUC, SNR, baseline decline, responder yes/no. |
 | `events.csv` | One row per detected event: cell, time, amplitude, prominence, SNR, FWHM, rise, decay, AUC. |
 | `top_cells.csv` | The ranked cells shown as boxes. |
 | `summary.json` | Recording-level numbers (see below). |
@@ -331,6 +408,7 @@ Run `python -m organoca run --help` for every flag and its default.
 | `recordings_summary.csv` | One row per recording, with every summary metric. |
 | `group_statistics.csv` | Control vs stimulated for each metric: n, mean ± SD, Hedges' g, Welch t-test p, Mann-Whitney p. With several days, also the effect adjusted for day (`metric ~ condition + day`). |
 | `group_summary.pdf/png`, `group_summary_day<N>.pdf/png` | Bar charts (mean ± SD) with one dot per recording; marker shape = day. |
+| `comparisons/<A>__vs__<B>/` | Results of `compare` (section 7). |
 
 ### Recording-level metrics
 
@@ -349,7 +427,7 @@ Run `python -m organoca run --help` for every flag and its default.
 
 ---
 
-## 9. How the numbers are computed
+## 10. How the numbers are computed
 
 1. **Drift:** a rigid shift is estimated by phase correlation on 25-frame averages and corrected if it exceeds 1 px.
 2. **Sample outline:** the mean image is log-scaled and blurred (9 µm) so single cells and dust disappear, then split into tissue and background with Otsu's method (an automatic brightness cut-off). Holes are filled and small separate pieces dropped.
@@ -370,7 +448,7 @@ Run `python -m organoca run --help` for every flag and its default.
 
 ---
 
-## 10. Tips and troubleshooting
+## 11. Tips and troubleshooting
 
 - **Too many or too few cells:** adjust *cell prob. threshold* first, then *flow threshold* (section 6.1).
 - **Cells on dust or debris:** make sure *only cells inside the sample* is ticked, and tighten or edit the outline.
@@ -384,7 +462,7 @@ Run `python -m organoca run --help` for every flag and its default.
 
 ---
 
-## 11. Acknowledgements
+## 12. Acknowledgements
 
 OrganoCa builds on:
 - [Cellpose](https://github.com/MouseLand/cellpose) (Stringer et al., Nat Methods 2021; Pachitariu et al. 2025) for cell segmentation
@@ -396,11 +474,11 @@ The event and background methods are standard calcium-imaging practice: ΔF/F0 w
 
 ---
 
-## 12. How to cite
+## 13. How to cite
 
 If OrganoCa contributed to a publication, thesis, poster or report, please cite it.
 
-> Rafieyan S. (2026). *OrganoCa: automated calcium-imaging analysis of organoids* (version 0.1.0) [Computer software]. https://github.com/saeedrafieyan/OrganoCa
+> Rafieyan S. (2026). *OrganoCa: automated calcium-imaging analysis of organoids* (version 0.2.0) [Computer software]. https://github.com/saeedrafieyan/OrganoCa
 <!-- After the first Zenodo release, add: https://doi.org/10.5281/zenodo.XXXXXXX -->
 
 - Always state the **version** you used (`organoca --version`), and cite the DOI of that version.
@@ -408,7 +486,7 @@ If OrganoCa contributed to a publication, thesis, poster or report, please cite 
 - For the Methods section, the per-recording `params.json` records every setting used.
 - Please also cite the tools OrganoCa builds on, especially **Cellpose** (Stringer et al., *Nat Methods* 2021; Pachitariu et al., *Nat Methods* 2025) and **napari**.
 
-## 13. Versions
+## 14. Versions
 
 OrganoCa uses [Semantic Versioning](https://semver.org) (MAJOR.MINOR.PATCH):
 - **MAJOR:** changes that can alter results or break existing workflows.
@@ -417,7 +495,7 @@ OrganoCa uses [Semantic Versioning](https://semver.org) (MAJOR.MINOR.PATCH):
 
 Each release is a git tag (`v0.1.0`, …) with a GitHub Release. Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
-## 14. License
+## 15. License
 
 OrganoCa is released under the **Apache License 2.0**; see [`LICENSE`](LICENSE).
 

@@ -108,6 +108,34 @@ def read_nd2(path: str | Path, channel: int = 0, progress=None) -> Recording:
     return Recording(path=path, stack=stack, times=times, pixel_um=pixel_um, info=info)
 
 
+def acquisition_settings(path: str | Path) -> dict:
+    """Imaging settings that must match for absolute intensities to be comparable."""
+    out = {}
+    try:
+        with nd2.ND2File(path) as f:
+            ti = f.text_info
+            vs = f.voxel_size()
+            out["pixel_um"] = round(float(vs.x), 4) if vs and vs.x else None
+    except Exception:
+        return out
+    txt = " ".join(str(ti.get(k, "")) for k in ("description", "capturing", "optics"))
+    pats = {
+        "exposure_ms": r"Exposure:\s*([\d.,]+)\s*ms",
+        "binning": r"Binning:\s*(\S+)",
+        "gain": r"(?:Contrast\s+)?Gain:\s*([\d.,]+)",
+        "zoom": r"Zoom:\s*([\d.,]+)x",
+        "laser": r"ExW:\s*(\d+);\s*Power:\s*([\d.,]+)",
+        "camera": r"Camera Name:\s*([^\r\n|]+?)(?:,|\r|\n|\|)",
+    }
+    for k, pat in pats.items():
+        m = re.search(pat, txt)
+        if m:
+            out[k] = " / ".join(g.strip() for g in m.groups()) if k == "laser" else m.group(1).strip()
+    if ti.get("optics"):
+        out["objective"] = str(ti["optics"]).strip()
+    return out
+
+
 def find_nd2(paths) -> list[Path]:
     out = []
     for p in paths:

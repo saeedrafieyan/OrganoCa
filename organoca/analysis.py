@@ -21,6 +21,10 @@ event      measured from that baseline level; a local maximum of the lightly
              height     >= min_amplitude     (biological floor, e.g. 5 % dF/F0)
              FWHM       >= min_width_s       (rejects single-frame spikes)
 responder  a cell with >= min_events events
+brightness baseline_counts / peak_counts: background-corrected intensity (camera
+           counts) at baseline / at the brightest moment; peak_increase_counts =
+           largest rise above baseline in counts; peak_vs_bg = peak_counts / mean
+           background, i.e. (F - Fbg)/Fbg at the peak
 tonic      baseline_decline_pct = % of the starting baseline F0 lost by the end
            of the recording (photobleaching + decay of a sustained response)
 FDR est.   the same detector run on the mirror image of each trace (negative
@@ -248,6 +252,11 @@ def cell_table(labels, pixel_um, F, Fc, F0, dff_s, sigma, events, n_false, times
     props = {r.label: r for r in regionprops(labels)}
     g = events.groupby("cell") if len(events) else None
     bg_mean = float(np.nanmean(bg)) if bg is not None and np.isfinite(bg).any() else np.nan
+    # absolute brightness (background-corrected camera counts, lightly smoothed)
+    Fs = (dff_s + 1.0) * F0
+    base_counts = np.median(F0, 0)
+    peak_counts = Fs.max(0)
+    peak_increase = (Fs - F0).max(0)
     rows = []
     for i in range(1, n + 1):
         r = props.get(i)
@@ -265,6 +274,10 @@ def cell_table(labels, pixel_um, F, Fc, F0, dff_s, sigma, events, n_false, times
             "mean_F": float(F[:, i - 1].mean()),
             "mean_Fc": float(Fc[:, i - 1].mean()),
             "contrast_vs_bg": contrast,
+            "baseline_counts": float(base_counts[i - 1]),
+            "peak_counts": float(peak_counts[i - 1]),
+            "peak_increase_counts": float(peak_increase[i - 1]),
+            "peak_vs_bg": float(peak_counts[i - 1] / bg_mean) if np.isfinite(bg_mean) and bg_mean > 0 else np.nan,
             "qc_pass": bool(qc),
             "noise_pct": float(sigma[i - 1] * 100),
             "n_events": ne,
@@ -358,6 +371,8 @@ RANK_METRICS = {
     "max_snr": "Highest signal-to-noise",
     "mean_amplitude_pct": "Highest mean amplitude",
     "max_dff_pct": "Highest max dF/F0",
+    "peak_increase_counts": "Largest absolute brightness increase (counts)",
+    "peak_vs_bg": "Brightest peak relative to background",
     "mean_F": "Brightest (raw mean intensity)",
     "baseline_decline_pct": "Largest baseline decline (tonic)",
 }
