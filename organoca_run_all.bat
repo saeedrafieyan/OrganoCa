@@ -1,5 +1,8 @@
 @echo off
-rem Process every .nd2 file under Images\ and write tables, figures and group statistics to results\r
+rem Analyse every .nd2 file in a folder (drag the folder onto this file; default: Images)
+rem and compare the groups (sub-folders). Results: ^<folder^>\OrganoCa_results
 cd /d "%~dp0"
-".venv\Scripts\python.exe" -m organoca run Images --out results
+set DATA=%~1
+if "%DATA%"=="" set DATA=Images
+".venv\Scripts\python.exe" -m organoca run "%DATA%"
 pause

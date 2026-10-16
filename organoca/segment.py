@@ -41,7 +41,8 @@ def run_cellpose(img: np.ndarray, diameter_px: float | None = None, gpu: bool = 
                  flow_threshold: float = 0.8, cellprob_threshold: float = -3.0) -> np.ndarray:
     model, major = _cellpose_model(gpu)
     x = normalize(img, 1, 99.5)
-    kw = dict(diameter=diameter_px, flow_threshold=flow_threshold, cellprob_threshold=cellprob_threshold)
+    kw = dict(diameter=diameter_px, flow_threshold=flow_threshold, cellprob_threshold=cellprob_threshold,
+              batch_size=32 if gpu else 8)
     if major < 4:
         kw["channels"] = [0, 0]
     res = model.eval(x, **kw)
@@ -95,7 +96,14 @@ def detect_cells(maps: dict, pixel_um: float, method: str = "cellpose", sources=
     'dff_max' / 'pnr' / 'corr' find cells that were active during the
               recording, even when dim in the average image.
     """
-    diameter_px = diameter_um / pixel_um if diameter_um else None
+    if diameter_um:
+        diameter_px = diameter_um / pixel_um
+    elif pixel_um > 0.45:
+        # coarse images (10x, binned): cells are only ~8-25 px wide - tell Cellpose (~12 um cells),
+        # which then up-scales the image; at 20x (0.29 um/px) its automatic size works best
+        diameter_px = 12.0 / pixel_um
+    else:
+        diameter_px = None
     labels = None
     for src in sources:
         img = maps[src]
@@ -111,12 +119,13 @@ def detect_cells(maps: dict, pixel_um: float, method: str = "cellpose", sources=
 
 
 def sample_mask(mean_img: np.ndarray, pixel_um: float, smooth_um: float = 9.0, method: str = "otsu",
-                offset: float = 0.0, min_component_frac: float = 0.2) -> np.ndarray:
+                offset: float = 0.0, min_component_frac: float = 0.1, flatten_um: float = 150.0) -> np.ndarray:
     """Outline of the organoid / tissue in the field of view.
 
-    The mean image is log-compressed and blurred strongly (so single cells,
-    dust specks and noise disappear and only the tissue remains as a bright
-    blob), then thresholded (Otsu by default). Holes are filled and small
+    The mean image is log-compressed, uneven illumination and glow are removed
+    by subtracting a very smooth version of it (`flatten_um`), and it is blurred
+    (so single cells, dust specks and noise disappear and only the tissue
+    remains as a bright blob), then thresholded (Otsu by default). Holes are filled and small
     separate pieces (< `min_component_frac` of the largest piece) dropped.
     `offset` (in units of the blurred log-intensity range) makes the outline
     tighter (> 0) or looser (< 0).
@@ -125,6 +134,8 @@ def sample_mask(mean_img: np.ndarray, pixel_um: float, smooth_um: float = 9.0, m
     from skimage.measure import label
 
     img = np.log1p(np.clip(mean_img - np.percentile(mean_img, 0.5), 0, None))
+    if flatten_um and flatten_um > 0:
+        img = img - gaussian(img, flatten_um / pixel_um)
     sm = gaussian(img, smooth_um / pixel_um)
     th = {"otsu": threshold_otsu, "li": threshold_li, "triangle": threshold_triangle}[method](sm)
     th += offset * (sm.max() - sm.min())

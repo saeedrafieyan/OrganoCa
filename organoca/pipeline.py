@@ -1,8 +1,11 @@
-"""End-to-end processing of recordings and group summaries."""
+"""End-to-end processing of recordings, batch runs and summaries."""
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -13,9 +16,12 @@ import tifffile
 from . import figures
 from .analysis import Params, analyze, extract_traces, rank_cells
 from .io import find_nd2, parse_info, read_nd2
-from .maps import apply_drift, compute_maps, estimate_drift
+from .maps import apply_drift, compute_maps, estimate_drift, map_binning
 from .segment import (background_mask, background_near_sample, cells_in_mask, detect_cells, ring_labels,
                       sample_mask)
+
+PROJECT_FILE = "organoca_project.json"
+SKIP_DIRS = {"comparisons", "group_comparisons"}
 
 
 @dataclass
@@ -36,6 +42,8 @@ class DetectParams:
     sample_method: str = "otsu"                 # otsu | li | triangle
     sample_offset: float = 0.0                  # > 0 tighter, < 0 looser outline
     sample_min_inside: float = 0.5              # fraction of a cell's area that must be inside
+    sample_min_piece: float = 0.1               # drop separate pieces smaller than this x the largest
+    sample_flatten_um: float = 150.0            # removes uneven illumination before outlining
     # background ROI
     bg_mode: str = "near_sample"                # near_sample | darkest
     bg_inner_um: float = 5.0
@@ -57,12 +65,54 @@ class RankParams:
     responders_only: bool = True
 
 
-def out_dir_for(path: Path, out_root: Path) -> Path:
-    return Path(out_root) / Path(path).stem
-
-
 def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+# ---------------------------------------------------------------- where results go
+def rel_dir_of(path: Path, data_root: Path | None) -> Path:
+    """Folder of a recording relative to the data folder ('' if outside / unknown)."""
+    if data_root is None:
+        return Path()
+    try:
+        return Path(path).resolve().parent.relative_to(Path(data_root).resolve())
+    except ValueError:
+        return Path()
+
+
+def out_dir_for(path: Path, out_root: Path, data_root: Path | None = None) -> Path:
+    """results/<same sub-folders as in the data folder>/<file name without .nd2>/"""
+    return Path(out_root) / rel_dir_of(path, data_root) / Path(path).stem
+
+
+def find_recordings(out_root) -> list[Path]:
+    """All processed recording folders below `out_root` (any depth)."""
+    root = Path(out_root)
+    if not root.exists():
+        return []
+    out = []
+    for f in sorted(root.rglob("traces.npz")):
+        rel = f.parent.relative_to(root).parts
+        if not any(p in SKIP_DIRS for p in rel):
+            out.append(f.parent)
+    return out
+
+
+def load_project(out_root) -> dict:
+    f = Path(out_root) / PROJECT_FILE
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+def save_project(out_root, **kw) -> dict:
+    d = load_project(out_root)
+    d.update({k: (str(v) if isinstance(v, Path) else v) for k, v in kw.items()})
+    Path(out_root).mkdir(parents=True, exist_ok=True)
+    (Path(out_root) / PROJECT_FILE).write_text(json.dumps(d, indent=2))
+    return d
+
+
+def default_results_folder(data_root) -> Path:
+    return Path(data_root) / "OrganoCa_results"
 
 
 # ---------------------------------------------------------------- per recording
@@ -75,7 +125,8 @@ def prepare(rec, detect: DetectParams, params: Params, labels=None, sample=None,
         log("  correcting drift")
         rec.stack = apply_drift(rec.stack, drift)
     log("  computing projections and activity maps")
-    maps = compute_maps(rec.stack, rec.fps, params.baseline_window_s, params.baseline_percentile)
+    maps = compute_maps(rec.stack, rec.fps, params.baseline_window_s, params.baseline_percentile,
+                        b=map_binning(rec.pixel_um))
     was_detected = labels is None
     if labels is None:
         log(f"  detecting cells ({detect.method} on {', '.join(detect.sources)})")
@@ -95,7 +146,7 @@ def build_rois(maps, labels, pixel_um, detect: DetectParams, sample=None, log=lo
     """Sample outline -> keep cells inside it -> background ROI -> local rings."""
     if sample is None:
         sample = sample_mask(maps["mean"], pixel_um, detect.sample_smooth_um, detect.sample_method,
-                             detect.sample_offset)
+                             detect.sample_offset, detect.sample_min_piece, detect.sample_flatten_um)
     n0 = int(labels.max())
     if detect.restrict_to_sample:
         labels = cells_in_mask(labels, sample, detect.sample_min_inside)
@@ -112,28 +163,27 @@ def build_rois(maps, labels, pixel_um, detect: DetectParams, sample=None, log=lo
     return sample, labels, bg_mask, rings
 
 
-def save_prepared(od: Path, rec, prep: dict, detect: DetectParams):
+def save_prepared(od: Path, rec, prep: dict, detect: DetectParams, data_root: Path | None = None):
     od.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(od / "maps.npz", **{k: v.astype(np.float32) for k, v in prep["maps"].items()})
     tifffile.imwrite(od / "labels.tif", prep["labels"].astype(np.uint16), compression="zlib")
     tifffile.imwrite(od / "background_mask.tif", prep["bg_mask"].astype(np.uint8) * 255, compression="zlib")
-    if prep.get("labels_detected") is not None and not (od / "labels_detected.tif").exists()             or prep.get("overwrite_detected"):
+    if prep.get("labels_detected") is not None and (not (od / "labels_detected.tif").exists()
+                                                    or prep.get("overwrite_detected")):
         tifffile.imwrite(od / "labels_detected.tif", prep["labels_detected"].astype(np.uint16), compression="zlib")
     if prep.get("sample_mask") is not None:
         tifffile.imwrite(od / "sample_mask.tif", prep["sample_mask"].astype(np.uint8) * 255, compression="zlib")
-    np.savez_compressed(od / "traces.npz", F=prep["F"], bg=prep["bg"], ring=prep["ring"], times=rec.times,
-                        drift=prep["drift"])
-    meta = {"source": str(rec.path), "pixel_um": rec.pixel_um, "fps": rec.fps, "shape": list(rec.stack.shape),
+    np.savez(od / "traces.npz", F=prep["F"], bg=prep["bg"], ring=prep["ring"], times=rec.times,
+             drift=prep["drift"])
+    old = json.loads((od / "meta.json").read_text()) if (od / "meta.json").exists() else {}
+    rel = rel_dir_of(rec.path, data_root) if data_root else Path(old.get("rel_dir", ""))
+    meta = {"source": str(rec.path), "rel_dir": rel.as_posix() if str(rel) != "." else "",
+            "pixel_um": rec.pixel_um, "fps": rec.fps, "shape": list(rec.stack.shape),
             "info": rec.info, "max_drift_px": prep["max_drift_px"],
             "whole_field_change_pct": float((rec.stack[-10:].mean() - rec.stack[:10].mean())
                                             / rec.stack[:10].mean() * 100),
             "detect": asdict(detect)}
     (od / "meta.json").write_text(json.dumps(meta, indent=2, default=str))
-    # FIJI-style Multi-measure matrix: rows = time points, columns = cells + background
-    raw = pd.DataFrame(prep["F"], columns=[f"Cell_{i}" for i in range(1, prep["F"].shape[1] + 1)])
-    raw.insert(0, "Time_s", rec.times)
-    raw["Background"] = prep["bg"]
-    raw.to_csv(od / "raw_intensity.csv", index=False, float_format="%.3f")
 
 
 def load_prepared(od: Path) -> dict:
@@ -147,33 +197,44 @@ def load_prepared(od: Path) -> dict:
             "F": tr["F"], "bg": tr["bg"], "ring": tr["ring"], "times": tr["times"], "meta": meta}
 
 
+def _write_matrix(book, name, header, rows):
+    """Fast numeric sheet (xlsxwriter, row by row)."""
+    ws = book.add_worksheet(name[:31])
+    ws.write_row(0, 0, header)
+    for i, r in enumerate(rows.tolist()):
+        ws.write_row(i + 1, 0, r)
+    ws.freeze_panes(1, 1)
+
+
 def write_results(od: Path, prep: dict, res: dict, params: Params, rank: RankParams, meta: dict,
                   make_figures: bool = True):
     od = Path(od)
     times = prep["times"]
     cells, events = res["cells"], res["events"]
     ranked = rank_cells(cells, rank.metric, rank.top_n, rank.min_value, rank.responders_only)
-    summary = {**meta.get("info", {}), **res["summary"],
+    summary = {**meta.get("info", {}), "rel_dir": meta.get("rel_dir", ""), **res["summary"],
                "max_drift_px": meta.get("max_drift_px"),
-               "whole_field_change_pct": meta.get("whole_field_change_pct")}
+               "whole_field_change_pct": meta.get("whole_field_change_pct"),
+               "pixel_um": meta.get("pixel_um"), "fps": meta.get("fps")}
+    n = prep["F"].shape[1]
+    cols = [f"Cell_{i}" for i in range(1, n + 1)]
+    raw = np.column_stack([times, prep["F"], prep["bg"]]).round(3)
+    dffm = np.column_stack([times, res["dff"] * 100]).round(3)
     cells.to_csv(od / "cells.csv", index=False, float_format="%.4g")
     events.to_csv(od / "events.csv", index=False, float_format="%.4g")
     ranked.to_csv(od / "top_cells.csv", index=False, float_format="%.4g")
-    dff = pd.DataFrame(res["dff"] * 100, columns=[f"Cell_{i}" for i in range(1, res["dff"].shape[1] + 1)])
-    dff.insert(0, "Time_s", times)
-    dff.to_csv(od / "dff_percent.csv", index=False, float_format="%.3f")
+    pd.DataFrame(raw, columns=["Time_s", *cols, "Background"]).to_csv(od / "raw_intensity.csv", index=False)
+    pd.DataFrame(dffm, columns=["Time_s", *cols]).to_csv(od / "dff_percent.csv", index=False)
     (od / "summary.json").write_text(json.dumps(summary, indent=2, default=float))
     (od / "params.json").write_text(json.dumps({"analysis": params.to_dict(), "ranking": asdict(rank)}, indent=2))
-    with pd.ExcelWriter(od / "results.xlsx") as xw:
+    with pd.ExcelWriter(od / "results.xlsx", engine="xlsxwriter",
+                        engine_kwargs={"options": {"nan_inf_to_errors": True}}) as xw:
         pd.DataFrame([summary]).T.rename(columns={0: "value"}).to_excel(xw, sheet_name="summary")
         cells.to_excel(xw, sheet_name="cells", index=False)
         ranked.to_excel(xw, sheet_name="top_cells", index=False)
         events.to_excel(xw, sheet_name="events", index=False)
-        raw = pd.DataFrame(prep["F"], columns=[f"Cell_{i}" for i in range(1, prep["F"].shape[1] + 1)])
-        raw.insert(0, "Time_s", times)
-        raw["Background"] = prep["bg"]
-        raw.to_excel(xw, sheet_name="raw_intensity", index=False)
-        dff.to_excel(xw, sheet_name="dFF0_percent", index=False)
+        _write_matrix(xw.book, "raw_intensity", ["Time_s", *cols, "Background"], raw)
+        _write_matrix(xw.book, "dFF0_percent", ["Time_s", *cols], dffm)
         pd.DataFrame([{**params.to_dict(), **{f"rank_{k}": v for k, v in asdict(rank).items()}}]).T.to_excel(
             xw, sheet_name="parameters")
     if make_figures:
@@ -205,13 +266,27 @@ def analyze_saved(od: Path, params: Params | None = None, rank: RankParams | Non
     return write_results(od, prep, res, params, rank, prep["meta"], make_figures)
 
 
+def _migrate_legacy(od: Path, out_root: Path):
+    """Results of version 0.1/0.2 lived directly in results/<name>; move them to the new place."""
+    legacy = Path(out_root) / od.name
+    if legacy != od and not od.exists() and (legacy / "traces.npz").exists():
+        od.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(legacy), str(od))
+        log(f"  moved earlier results {legacy} -> {od}")
+
+
 def process_file(path, out_root, params: Params = None, detect: DetectParams = None, rank: RankParams = None,
-                 reuse_labels: bool = True, info_override: dict | None = None):
+                 reuse_labels: bool = True, info_override: dict | None = None, data_root: Path | None = None,
+                 rec=None, writer: ProcessPoolExecutor | None = None):
+    """Process one recording. With `writer`, tables and figures are written in a
+    background process and a Future is returned instead of the summary."""
     params, detect, rank = params or Params(), detect or DetectParams(), rank or RankParams()
     path = Path(path)
-    od = out_dir_for(path, out_root)
-    log(f"reading {path.name}")
-    rec = read_nd2(path)
+    od = out_dir_for(path, out_root, data_root)
+    _migrate_legacy(od, out_root)
+    if rec is None:
+        log(f"reading {path.name}")
+        rec = read_nd2(path)
     if info_override:
         rec.info.update({k: v for k, v in info_override.items() if pd.notna(v)})
     log(f"  {rec.stack.shape}, {rec.fps:.2f} fps, {rec.pixel_um:.3f} um/px, {rec.info}")
@@ -223,8 +298,10 @@ def process_file(path, out_root, params: Params = None, detect: DetectParams = N
         sample = tifffile.imread(od / "sample_mask.tif") > 0
         log("  re-using existing sample_mask.tif (delete it to re-detect the outline)")
     prep = prepare(rec, detect, params, labels, sample)
-    save_prepared(od, rec, prep, detect)
-    del rec
+    save_prepared(od, rec, prep, detect, data_root)
+    del rec, prep
+    if writer is not None:
+        return writer.submit(analyze_saved, od, params, rank)
     log("  analysing")
     s = analyze_saved(od, params, rank)
     log(f"  done: {s['n_cells']} cells, {s['n_responders']} responders "
@@ -232,18 +309,23 @@ def process_file(path, out_root, params: Params = None, detect: DetectParams = N
     return s
 
 
-# ---------------------------------------------------------------- batch + group statistics
-def sample_table(files, out_root: Path) -> pd.DataFrame:
+# ---------------------------------------------------------------- batch
+def sample_table(files, out_root: Path, data_root: Path | None = None) -> pd.DataFrame:
     """samples.csv lets the user correct condition / day / sample per file."""
     f = Path(out_root) / "samples.csv"
-    auto = pd.DataFrame([{**parse_info(p), "path": str(p)} for p in files])
-    auto = auto.set_index("file")
+    auto = pd.DataFrame([{**parse_info(p), "rel_dir": rel_dir_of(p, data_root).as_posix(), "path": str(p)}
+                         for p in files])
+    auto["key"] = [f"{r}/{n}" if r not in ("", ".") else n for r, n in zip(auto.rel_dir, auto.file)]
+    auto = auto.set_index("key")
     if f.exists():  # user edits win, new files get the automatic guess
-        user = pd.read_csv(f).drop_duplicates("file").set_index("file")
+        user = pd.read_csv(f)
+        if "key" not in user:
+            user["key"] = user["file"]
+        user = user.drop_duplicates("key").set_index("key")
         for c in ("condition", "day", "sample"):
             if c in user:
                 auto[c] = user[c].reindex(auto.index).combine_first(auto[c])
-        old = user.loc[~user.index.isin(auto.index)]  # keep rows of files not in this run
+        old = user.loc[~user.index.isin(auto.index)]
         auto = pd.concat([auto, old[[c for c in auto.columns if c in old]]])
     Path(out_root).mkdir(parents=True, exist_ok=True)
     auto = auto.reset_index()
@@ -251,27 +333,135 @@ def sample_table(files, out_root: Path) -> pd.DataFrame:
     return auto
 
 
-def batch(inputs, out_root, params=None, detect=None, rank=None, reuse_labels=True):
-    files = find_nd2(inputs)
-    table = sample_table(files, out_root)
-    rows = []
+def _emit(progress, **ev):
+    if progress:
+        progress(ev)
+
+
+def default_workers() -> int:
+    cpu = os.cpu_count() or 4
+    try:
+        import psutil
+
+        ram_gb = psutil.virtual_memory().total / 1e9
+    except Exception:
+        ram_gb = 32
+    return int(max(1, min(4, cpu // 6, ram_gb // 24)))
+
+
+def batch(inputs, out_root, params=None, detect=None, rank=None, reuse_labels=True, data_root=None,
+          force=False, workers: int | None = None, progress=None, compare_groups: bool = True,
+          group_level: int | None = None, exclude=()):
+    """Process every .nd2 below `inputs`.
+
+    * results mirror the sub-folders of the data folder
+    * recordings that were already processed are skipped unless `force`
+    * the next file is read while the current one is processed, and tables /
+      figures are written by `workers` background processes
+    * afterwards: summary of all recordings and the automatic group comparisons
+    """
+    inputs = [Path(p) for p in inputs]
+    if data_root is None and len(inputs) == 1 and inputs[0].is_dir():
+        data_root = inputs[0]
+    out_root = Path(out_root)
+    files = [p for p in find_nd2(inputs) if out_root.resolve() not in p.resolve().parents]
+    excluded = set(exclude) | set(load_project(out_root).get("excluded", []))
+    files = [p for p in files
+             if out_dir_for(p, out_root, data_root).relative_to(out_root).as_posix() not in excluded]
+    save_project(out_root, data_root=str(data_root) if data_root else "", **(
+        {"group_level": group_level} if group_level else {}))
+    table = sample_table(files, out_root, data_root)
+    todo = []
     for p in files:
-        info = table.loc[table.file == p.name, ["condition", "day", "sample"]].iloc[0].to_dict()
+        od = out_dir_for(p, out_root, data_root)
+        done = (od / "summary.json").exists() and (od / "traces.npz").exists()
+        if done and not force:
+            _emit(progress, stage="skipped", file=p.name, rel_dir=rel_dir_of(p, data_root).as_posix())
+            continue
+        todo.append(p)
+    n = len(todo)
+    log(f"{len(files)} recordings found, {n} to process, {len(files) - n} already done")
+    _emit(progress, stage="start", total=n, found=len(files))
+    workers = workers or default_workers()
+    t0 = time.time()
+    failures = []
+    if n:
+        with ThreadPoolExecutor(1) as reader, ProcessPoolExecutor(workers) as writer:
+            futures = []
+            nxt = reader.submit(read_nd2, todo[0])
+            for i, p in enumerate(todo):
+                _emit(progress, stage="reading", i=i, total=n, file=p.name)
+                try:
+                    rec = nxt.result()
+                except Exception as e:
+                    rec = e
+                nxt = reader.submit(read_nd2, todo[i + 1]) if i + 1 < n else None
+                key = f"{rel_dir_of(p, data_root).as_posix()}/{p.name}".lstrip("./")
+                row = table.loc[table.key == key]
+                info = row[["condition", "day", "sample"]].iloc[0].to_dict() if len(row) else None
+                try:
+                    if isinstance(rec, Exception):
+                        raise rec
+                    log(f"[{i + 1}/{n}] {p.name}")
+                    _emit(progress, stage="processing", i=i, total=n, file=p.name,
+                          elapsed=time.time() - t0)
+                    fut = process_file(p, out_root, params, detect, rank, reuse_labels and not force, info,
+                                       data_root, rec=rec, writer=writer)
+                    futures.append((p, fut))
+                except Exception as e:  # keep going with the other files
+                    failures.append((p.name, repr(e)))
+                    log(f"  FAILED {p.name}: {e!r}")
+                    _emit(progress, stage="failed", i=i, total=n, file=p.name, error=repr(e))
+                del rec
+            _emit(progress, stage="writing", total=n)
+            for j, (p, fut) in enumerate(futures):
+                try:
+                    s = fut.result()
+                    log(f"  done {p.name}: {s['n_cells']} cells, {s['n_responders']} responders "
+                        f"({s['fraction_responding']:.0%})")
+                    _emit(progress, stage="done", i=j, total=n, file=p.name, n_cells=s["n_cells"],
+                          fraction=s["fraction_responding"])
+                except Exception as e:
+                    failures.append((p.name, repr(e)))
+                    log(f"  FAILED writing {p.name}: {e!r}")
+    log(f"processed {n} recordings in {time.time() - t0:.0f} s")
+    df = summarize(out_root)
+    if compare_groups:
+        from .groups import auto_compare
+
+        _emit(progress, stage="comparing")
         try:
-            rows.append(process_file(p, out_root, params, detect, rank, reuse_labels, info))
-        except Exception as e:  # keep going with the other files
-            log(f"  FAILED {p.name}: {e!r}")
-    return summarize(out_root)
+            auto_compare(out_root, level=group_level, log=log)
+        except Exception as e:
+            log(f"group comparison failed: {e!r}")
+            failures.append(("group comparison", repr(e)))
+    _emit(progress, stage="finished", failures=failures, elapsed=time.time() - t0)
+    return df
 
 
-def reanalyze_all(out_root, params=None, rank=None):
-    for od in sorted(Path(out_root).iterdir()):
-        if (od / "traces.npz").exists():
-            log(f"re-analysing {od.name}")
-            analyze_saved(od, params, rank)
-    return summarize(out_root)
+def reanalyze_all(out_root, params=None, rank=None, workers: int | None = None, progress=None,
+                  compare_groups: bool = True, group_level: int | None = None):
+    ods = find_recordings(out_root)
+    _emit(progress, stage="start", total=len(ods))
+    with ProcessPoolExecutor(workers or max(2, default_workers() * 2)) as ex:
+        futs = [(od, ex.submit(analyze_saved, od, params, rank)) for od in ods]
+        for i, (od, f) in enumerate(futs):
+            try:
+                f.result()
+                log(f"re-analysed {od.relative_to(out_root)}")
+                _emit(progress, stage="done", i=i, total=len(ods), file=od.name)
+            except Exception as e:
+                log(f"  FAILED {od.name}: {e!r}")
+    df = summarize(out_root)
+    if compare_groups:
+        from .groups import auto_compare
+
+        auto_compare(out_root, level=group_level, log=log)
+    _emit(progress, stage="finished")
+    return df
 
 
+# ---------------------------------------------------------------- condition summary (Control vs ACh)
 def _stats(df: pd.DataFrame, metric: str) -> dict:
     from scipy import stats
 
@@ -304,27 +494,33 @@ def _stats(df: pd.DataFrame, metric: str) -> dict:
 def summarize(out_root) -> pd.DataFrame:
     out_root = Path(out_root)
     rows = []
-    for od in sorted(out_root.iterdir()):
+    for od in find_recordings(out_root):
         sf = od / "summary.json"
         if sf.exists():
-            rows.append({"recording": od.name, **json.loads(sf.read_text())})
+            rows.append({"recording": od.name, "result_dir": od.relative_to(out_root).as_posix(),
+                         **json.loads(sf.read_text())})
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows)
     st = out_root / "samples.csv"
     if st.exists():  # user corrections win
-        user = pd.read_csv(st).drop_duplicates("file").set_index("file")
-        df = df.set_index("file")
+        user = pd.read_csv(st)
+        if "key" not in user:
+            user["key"] = user["file"]
+        user = user.drop_duplicates("key").set_index("key")
+        rel = df["rel_dir"].fillna("") if "rel_dir" in df else pd.Series([""] * len(df))
+        df["key"] = [f"{r}/{f}" if r else f for r, f in zip(rel, df["file"])]
+        df = df.set_index("key")
         for c in ("condition", "day", "sample"):
             if c in user:
                 df[c] = user[c].reindex(df.index).combine_first(df[c]) if c in df else user[c].reindex(df.index)
-        df = df.reset_index()
+        df = df.reset_index(drop=True)
     df.to_csv(out_root / "recordings_summary.csv", index=False, float_format="%.4g")
-    stats = pd.DataFrame([_stats(df, m) for m, _ in figures.SUMMARY_METRICS if m in df])
-    stats.to_csv(out_root / "group_statistics.csv", index=False, float_format="%.4g")
-    figures.summary_figure(df, out_root / "group_summary")
-    # per-day figures
-    for d in sorted(df.day.dropna().unique()):
-        figures.summary_figure(df[df.day == d], out_root / f"group_summary_day{int(d)}")
+    if {"Control", "ACh"} <= set(df.condition.dropna()):
+        stats = pd.DataFrame([_stats(df, m) for m, _ in figures.SUMMARY_METRICS if m in df])
+        stats.to_csv(out_root / "condition_statistics.csv", index=False, float_format="%.4g")
+        figures.summary_figure(df, out_root / "condition_summary")
+        for d in sorted(df.day.dropna().unique()):
+            figures.summary_figure(df[df.day == d], out_root / f"condition_summary_day{int(d)}")
     log(f"summary of {len(df)} recordings -> {out_root}")
     return df

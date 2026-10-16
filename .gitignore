@@ -20,3 +20,7 @@ results/
 Thumbs.db
 .vscode/
 .idea/
+
+# Personal documents
+*.docx
+~$*

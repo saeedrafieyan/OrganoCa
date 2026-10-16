@@ -28,7 +28,7 @@ from matplotlib.figure import Figure
 
 from .analysis import RANK_METRICS, Params, analyze, extract_traces, rank_cells
 from .io import read_nd2
-from .maps import apply_drift, compute_maps, estimate_drift
+from .maps import apply_drift, compute_maps, estimate_drift, map_binning
 from .pipeline import (DetectParams, RankParams, load_prepared, out_dir_for, save_prepared, write_results)
 from .pipeline import build_rois
 from .segment import cells_in_mask, detect_cells, merge_masks, sample_mask
@@ -60,9 +60,10 @@ def _ispin(v, lo, hi):
 class Session:
     """Holds the data of one recording while the viewer is open."""
 
-    def __init__(self, path: Path, out_root: Path):
+    def __init__(self, path: Path, out_root: Path, data_root: Path | None = None, od: Path | None = None):
         self.path = Path(path)
-        self.od = out_dir_for(self.path, out_root)
+        self.data_root = Path(data_root) if data_root else None
+        self.od = Path(od) if od else out_dir_for(self.path, out_root, self.data_root)
         self.rec = None
         self.maps = None
         self.labels = None
@@ -121,7 +122,7 @@ class Session:
                 self.rec.stack = apply_drift(self.rec.stack, self.drift)
             progress("computing activity maps (~1 min) ...")
             self.maps = compute_maps(self.rec.stack, self.rec.fps, self.params.baseline_window_s,
-                                     self.params.baseline_percentile)
+                                     self.params.baseline_percentile, b=map_binning(self.rec.pixel_um))
         if self.sample is None:
             self.auto_sample()
         return have
@@ -129,7 +130,7 @@ class Session:
     def auto_sample(self):
         d = self.detect
         self.sample = sample_mask(self.maps["mean"], self.rec.pixel_um, d.sample_smooth_um, d.sample_method,
-                                  d.sample_offset)
+                                  d.sample_offset, d.sample_min_piece, d.sample_flatten_um)
         return self.sample
 
     def detect_cells(self):
@@ -183,7 +184,7 @@ class Session:
                 "overwrite_detected": self.new_detection,
                 "ring": self.ring, "drift": self.drift if self.drift is not None else np.zeros((len(self.times), 2)),
                 "max_drift_px": self.max_drift}
-        save_prepared(self.od, self.rec, prep, self.detect)
+        save_prepared(self.od, self.rec, prep, self.detect, self.data_root)
         meta = json.loads((self.od / "meta.json").read_text())
         prep["times"] = self.times
         return write_results(self.od, prep, self.res, self.params, self.rank, meta)
@@ -205,7 +206,8 @@ class TracePanel(QWidget):
         a1, a2 = self.ax1, self.ax2
         a1.clear()
         a2.clear()
-        if res is None:
+        self.cursor1 = self.cursor2 = None
+        if res is None or times is None:
             self.canvas.draw_idle()
             return
         dff = res["dff_s"] * 100
@@ -247,8 +249,11 @@ class ControlPanel(QWidget):
         super().__init__()
         self.app = app
         s = app.s
-        p, d, r = s.params, s.detect, s.rank
+        p, d, r = (s.params, s.detect, s.rank) if s else (Params(), DetectParams(), RankParams())
         outer = QVBoxLayout(self)
+        self.title = QLabel("<i>No recording open - double-click one in the Project tab.</i>")
+        self.title.setWordWrap(True)
+        outer.addWidget(self.title)
 
         # --- detection
         g = QGroupBox("1. Cell detection (Cellpose)")
@@ -286,6 +291,8 @@ class ControlPanel(QWidget):
         self.s_smooth.setToolTip("blur used to find the organoid; larger = smoother outline")
         self.s_offset = _dspin(d.sample_offset, -0.5, 0.5, 0.02, 2)
         self.s_offset.setToolTip("> 0 tighter outline, < 0 looser outline")
+        self.s_piece = _dspin(d.sample_min_piece * 100, 0, 100, 5, 0, " %")
+        self.s_piece.setToolTip("separate pieces of tissue smaller than this % of the largest piece are ignored")
         self.bg_mode = QComboBox()
         self.bg_mode.addItem("medium around the sample", "near_sample")
         self.bg_mode.addItem("darkest cell-free area", "darkest")
@@ -295,6 +302,7 @@ class ControlPanel(QWidget):
         f.addRow(self.restrict)
         f.addRow("outline smoothing", self.s_smooth)
         f.addRow("outline tightness", self.s_offset)
+        f.addRow("ignore pieces smaller than", self.s_piece)
         f.addRow("background ROI", self.bg_mode)
         f.addRow("  band from sample edge", self.bg_in)
         f.addRow("  to", self.bg_out)
@@ -333,6 +341,10 @@ class ControlPanel(QWidget):
         self.width = _dspin(p.min_width_s, 0, 30, 0.1, 1, " s")
         self.minev = _ispin(p.min_events, 1, 100)
         self.contrast = _dspin(p.min_contrast * 100, 0, 500, 5, 0, " %")
+        self.contrast.setToolTip("0 = off. Depends on the camera offset; prefer the baseline SNR check.")
+        self.snr = _dspin(p.min_baseline_snr, 0, 1000, 1, 1)
+        self.snr.setToolTip("a cell's baseline (background-subtracted) must be at least this many times\n"
+                            "its own frame-to-frame noise; otherwise its dF/F0 is mostly noise")
         f.addRow("background", self.background)
         f.addRow("baseline F0", self.baseline)
         f.addRow("  rolling window", self.bwin)
@@ -343,6 +355,7 @@ class ControlPanel(QWidget):
         f.addRow("min. event amplitude", self.amp)
         f.addRow("min. event width (FWHM)", self.width)
         f.addRow("responder: min. events", self.minev)
+        f.addRow("QC: min. baseline SNR", self.snr)
         f.addRow("QC: min. brightness vs bg", self.contrast)
         outer.addWidget(g)
 
@@ -388,7 +401,8 @@ class ControlPanel(QWidget):
         self.timer.setSingleShot(True)
         self.timer.setInterval(250)
         self.timer.timeout.connect(app.reanalyze)
-        for w in (self.bwin, self.bpct, self.t0, self.t1, self.k, self.amp, self.width, self.minev, self.contrast):
+        for w in (self.bwin, self.bpct, self.t0, self.t1, self.k, self.amp, self.width, self.minev, self.contrast,
+                  self.snr):
             w.valueChanged.connect(self._changed)
         for w in (self.background, self.baseline):
             w.currentIndexChanged.connect(self._changed)
@@ -404,13 +418,77 @@ class ControlPanel(QWidget):
         self.btn_outline.clicked.connect(app.run_auto_outline)
         self.btn_apply.clicked.connect(app.run_apply_outline)
 
+    def set_values(self, p: Params, d: DetectParams, r: RankParams):
+        """Show the settings of a newly opened recording (without triggering re-analysis)."""
+        widgets = [self.flow, self.cellprob, self.diam, self.src_mean, self.src_act, self.restrict, self.s_smooth,
+                   self.s_offset, self.bg_mode, self.bg_in, self.bg_out, self.background, self.baseline, self.bwin,
+                   self.bpct, self.t0, self.t1, self.k, self.amp, self.width, self.minev, self.contrast, self.snr,
+                   self.s_piece, self.metric,
+                   self.use_min, self.minval, self.topn, self.resp_only]
+        for w in widgets:
+            w.blockSignals(True)
+        self.flow.setValue(d.flow_threshold)
+        self.cellprob.setValue(d.cellprob_threshold)
+        self.diam.setValue(d.diameter_um or 0)
+        self.src_mean.setChecked("mean" in d.sources)
+        self.src_act.setChecked("dff_max" in d.sources)
+        self.restrict.setChecked(d.restrict_to_sample)
+        self.s_smooth.setValue(d.sample_smooth_um)
+        self.s_offset.setValue(d.sample_offset)
+        self.bg_mode.setCurrentIndex(0 if d.bg_mode == "near_sample" else 1)
+        self.bg_in.setValue(d.bg_inner_um)
+        self.bg_out.setValue(d.bg_outer_um)
+        self.background.setCurrentText(p.background)
+        self.baseline.setCurrentText(p.baseline)
+        self.bwin.setValue(p.baseline_window_s)
+        self.bpct.setValue(p.baseline_percentile)
+        self.t0.setValue(p.baseline_t0)
+        self.t1.setValue(p.baseline_t1)
+        self.k.setValue(p.k_sigma)
+        self.amp.setValue(p.min_amplitude * 100)
+        self.width.setValue(p.min_width_s)
+        self.minev.setValue(p.min_events)
+        self.contrast.setValue(p.min_contrast * 100)
+        self.snr.setValue(p.min_baseline_snr)
+        self.s_piece.setValue(d.sample_min_piece * 100)
+        self.metric.setCurrentIndex(list(RANK_METRICS).index(r.metric) if r.metric in RANK_METRICS else 0)
+        self.use_min.setChecked(r.min_value is not None)
+        self.minval.setValue(r.min_value or 0)
+        self.topn.setValue(r.top_n or 0)
+        self.resp_only.setChecked(r.responders_only)
+        for w in widgets:
+            w.blockSignals(False)
+
+    def current(self):
+        """Settings as shown in the panel (also used for batch runs from the Project tab)."""
+        p = Params(background=self.background.currentText(), baseline=self.baseline.currentText(),
+                   baseline_window_s=self.bwin.value(), baseline_percentile=self.bpct.value(),
+                   baseline_t0=self.t0.value(), baseline_t1=self.t1.value(), k_sigma=self.k.value(),
+                   min_amplitude=self.amp.value() / 100, min_width_s=self.width.value(),
+                   min_events=self.minev.value(), min_contrast=self.contrast.value() / 100,
+                   min_baseline_snr=self.snr.value())
+        d = DetectParams(sources=[k for k, w in (("mean", self.src_mean), ("dff_max", self.src_act))
+                                  if w.isChecked()] or ["mean"],
+                         flow_threshold=self.flow.value(), cellprob_threshold=self.cellprob.value(),
+                         diameter_um=self.diam.value() or None, restrict_to_sample=self.restrict.isChecked(),
+                         sample_smooth_um=self.s_smooth.value(), sample_offset=self.s_offset.value(),
+                         sample_min_piece=self.s_piece.value() / 100, bg_mode=self.bg_mode.currentData(), bg_inner_um=self.bg_in.value(),
+                         bg_outer_um=self.bg_out.value())
+        r = RankParams(metric=self.metric.currentData(), top_n=self.topn.value(),
+                       min_value=self.minval.value() if self.use_min.isChecked() else None,
+                       responders_only=self.resp_only.isChecked())
+        return p, d, r
+
     def read_params(self):
         s = self.app.s
+        if s is None:
+            return
         s.params = Params(background=self.background.currentText(), baseline=self.baseline.currentText(),
                           baseline_window_s=self.bwin.value(), baseline_percentile=self.bpct.value(),
                           baseline_t0=self.t0.value(), baseline_t1=self.t1.value(), k_sigma=self.k.value(),
                           min_amplitude=self.amp.value() / 100, min_width_s=self.width.value(),
-                          min_events=self.minev.value(), min_contrast=self.contrast.value() / 100)
+                          min_events=self.minev.value(), min_contrast=self.contrast.value() / 100,
+                          min_baseline_snr=self.snr.value())
         s.rank = RankParams(metric=self.metric.currentData(), top_n=self.topn.value(),
                             min_value=self.minval.value() if self.use_min.isChecked() else None,
                             responders_only=self.resp_only.isChecked())
@@ -422,6 +500,7 @@ class ControlPanel(QWidget):
         s.detect.restrict_to_sample = self.restrict.isChecked()
         s.detect.sample_smooth_um = self.s_smooth.value()
         s.detect.sample_offset = self.s_offset.value()
+        s.detect.sample_min_piece = self.s_piece.value() / 100
         s.detect.bg_mode = self.bg_mode.currentData()
         s.detect.bg_inner_um = self.bg_in.value()
         s.detect.bg_outer_um = self.bg_out.value()
@@ -435,30 +514,57 @@ class ControlPanel(QWidget):
 
 
 class App:
-    def __init__(self, path: Path, out_root: Path):
-        self.s = Session(path, out_root)
-        self.viewer = napari.Viewer(title=f"OrganoCa - {Path(path).name}")
+    """Recording viewer: the 'Recording' panel, 'Top cells' table and 'Traces' plot in a napari window."""
+
+    def __init__(self, path: Path | None = None, out_root: Path | None = None, viewer=None, data_root=None,
+                 tabify: bool = False):
+        self.s = None
+        self.viewer = viewer or napari.Viewer(title="OrganoCa")
         self.cell = None
         self.busy = False
+        self.on_saved = None        # callback after a recording was saved (used by the main window)
+        self.on_compare = None      # callback for "Compare with another recording..."
+        self.sample_layer = None
         self.panel = ControlPanel(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.panel)
-        scroll.setMinimumWidth(360)
-        self.viewer.window.add_dock_widget(scroll, name="Analysis", area="right")
+        scroll.setMinimumWidth(380)
+        self.panel_scroll = scroll
+        self.dock_panel = self.viewer.window.add_dock_widget(scroll, name="Recording", area="right", tabify=tabify)
         self.traces = TracePanel()
-        self.traces.setMinimumHeight(340)
-        self.viewer.window.add_dock_widget(self.traces, name="Traces", area="bottom")
+        self.traces.setMinimumHeight(300)
+        self.dock_traces = self.viewer.window.add_dock_widget(self.traces, name="Traces", area="bottom")
         self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.cellClicked.connect(self._table_clicked)
-        self.table.setMinimumHeight(260)
-        self.viewer.window.add_dock_widget(self.table, name="Top cells", area="right")
+        self.table.setMinimumHeight(200)
+        self.dock_table = self.viewer.window.add_dock_widget(self.table, name="Top cells", area="bottom",
+                                                             tabify=True)
         self.cells_layer = None
         self.boxes_layer = None
         self.viewer.dims.events.current_step.connect(self._time_changed)
+        self.viewer.mouse_drag_callbacks.append(self._clicked)
+        if path is not None:
+            self.open(path, out_root or Path("results"), data_root)
+
+    def open(self, path, out_root, data_root=None, od=None):
+        """Open a recording in this window (replacing the current one)."""
+        if self.busy:
+            self.status("busy - please wait until the current task has finished")
+            return False
+        self.viewer.layers.clear()
+        self.cells_layer = self.boxes_layer = self.sample_layer = None
+        self.cell = None
+        self.s = Session(path, out_root, data_root, od)
+        self.panel.set_values(self.s.params, self.s.detect, self.s.rank)
+        self.panel.title.setText(f"<b>{Path(path).name}</b><br><small>{self.s.od}</small>")
+        self.viewer.title = f"OrganoCa - {Path(path).name}"
+        self.traces.draw(None, None, None, None)
+        self.table.setRowCount(0)
         self._load()
+        return True
 
     # ------------------------------------------------------------ helpers
     def status(self, msg):
@@ -514,7 +620,6 @@ class App:
         self.cells_layer = v.add_labels(s.labels if s.labels is not None else np.zeros(st.shape[1:], np.int32),
                                         name="Cells", opacity=0.6)
         self.cells_layer.contour = 2
-        v.mouse_drag_callbacks.append(self._clicked)
         v.layers.selection.active = self.cells_layer
         v.dims.set_point(0, 0)
         QTimer.singleShot(300, v.reset_view)
@@ -527,6 +632,8 @@ class App:
 
     # ------------------------------------------------------------ actions
     def run_detect(self):
+        if self.s is None or self.sample_layer is None:
+            return
         self.panel.read_params()
 
         sample = np.array(self.sample_layer.data) > 0
@@ -544,6 +651,8 @@ class App:
         self._run(job, done, "running Cellpose and measuring cells ...")
 
     def run_measure(self):
+        if self.s is None or self.cells_layer is None:
+            return
         lab = np.array(self.cells_layer.data)
 
         def job():
@@ -562,6 +671,8 @@ class App:
         self.reanalyze()
 
     def run_auto_outline(self):
+        if self.s is None or self.cells_layer is None:
+            return
         self.panel.read_params()
         lab = np.array(self.cells_layer.data)
 
@@ -575,6 +686,8 @@ class App:
         self._run(job, done, "finding the sample outline and re-measuring ...")
 
     def run_apply_outline(self):
+        if self.s is None or self.cells_layer is None:
+            return
         self.panel.read_params()
         lab = np.array(self.cells_layer.data)
         sample = np.array(self.sample_layer.data) > 0
@@ -593,6 +706,14 @@ class App:
         self._run(job, done, "applying the outline and re-measuring ...")
 
     def open_compare(self):
+        if self.s is None:
+            return
+        if not (self.s.od / "traces.npz").exists():
+            self.status("save this recording first, then compare")
+            return
+        if self.on_compare:
+            self.on_compare(self.s.od)
+            return
         from .compare_gui import CompareWindow
 
         if not (self.s.od / "traces.npz").exists():
@@ -603,19 +724,23 @@ class App:
 
     def run_save(self):
         self.panel.read_params()
-        if self.s.res is None:
+        if self.s is None or self.s.res is None:
             self.status("nothing to save yet")
             return
 
         def job():
             return self.s.save()
 
-        self._run(job, lambda s: self.status(f"saved to {self.s.od}  (results.xlsx, CSVs, figures/)"),
-                  "saving results and figures ...")
+        def done(_):
+            self.status(f"saved to {self.s.od}  (results.xlsx, CSVs, figures/)")
+            if self.on_saved:
+                self.on_saved(self.s.od)
+
+        self._run(job, done, "saving results and figures ...")
 
     def reanalyze(self):
         self.panel.read_params()
-        if self.s.F is None:
+        if self.s is None or self.s.F is None:
             return
         self.s.analyze()
         self.update_info()
@@ -641,6 +766,8 @@ class App:
             f"drift {self.s.max_drift:.1f} px")
 
     def update_ranking(self):
+        if self.s is None:
+            return
         rk = self.s.ranked()
         if rk is None:
             return
@@ -681,7 +808,9 @@ class App:
         self.table.resizeColumnsToContents()
 
     def draw_traces(self):
-        t = self.s.times[int(self.viewer.dims.current_step[0])] if self.s.rec is not None else None
+        if self.s is None or self.s.rec is None:
+            return
+        t = self.s.times[min(int(self.viewer.dims.current_step[0]), len(self.s.times) - 1)]
         self.traces.draw(self.s.times, self.s.res, self.cell, self.s.params, t)
 
     # ------------------------------------------------------------ interaction
@@ -716,7 +845,7 @@ class App:
             self.select_cell(int(item.text()), center=True)
 
     def _time_changed(self, event=None):
-        if self.s.rec is None:
+        if self.s is None or self.s.rec is None or not self.viewer.layers:
             return
         i = int(self.viewer.dims.current_step[0])
         if 0 <= i < len(self.s.times):

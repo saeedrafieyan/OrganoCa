@@ -6,4 +6,4 @@ Pipeline (mirrors the manual FIJI protocol, steps 10-18, but for every cell):
     -> dF/F0 -> event (peak) detection -> per-cell and per-recording metrics.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

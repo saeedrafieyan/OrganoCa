@@ -40,15 +40,15 @@ def parse_info(path: str | Path) -> dict:
     else:
         condition = "Unknown"
     day = None
-    m = re.search(r"day\s*_?(\d+)", low) or re.search(r"\bd(\d+)\b", low)
+    m = re.search(r"day\s*_?(\d+)", low) or re.search(r"(?<![a-z0-9])d(\d+)(?![0-9])", low)
     if m:
         day = int(m.group(1))
     sample = None
-    m = re.search(r"sample\s*_?(\d+)", low)
+    m = re.match(r"(\d+)", Path(p).name)  # leading number of the file name ("3_...", "4only...")
     if m:
         sample = int(m.group(1))
     else:
-        m = re.match(r"(\d+)_", Path(p).name)
+        m = re.search(r"sample\s*_?(\d+)", low)
         if m:
             sample = int(m.group(1))
     return {"file": Path(p).name, "condition": condition, "day": day, "sample": sample}

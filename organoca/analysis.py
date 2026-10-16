@@ -11,8 +11,10 @@ F0(t)      baseline. Default 'rolling': running 10th percentile over 30 s, refin
            'percentile' = one global low percentile; 'window' = mean over a time
            window (e.g. a pre-stimulus period)
 dF/F0      (Fc - F0) / F0, reported in %
-QC         cells whose mean signal is < min_contrast above background are
-           excluded (their dF/F0 is dominated by noise)
+QC         cells whose background-corrected baseline is < min_baseline_snr times
+           their own frame-to-frame noise are excluded (their dF/F0 would be mostly
+           noise). Independent of the camera offset. Optionally also a minimum
+           brightness relative to the background (min_contrast).
 noise      baseline level and SD of the smoothed dF/F0 by iterative sigma
            clipping (removes transients; includes slow baseline wobble)
 event      measured from that baseline level; a local maximum of the lightly
@@ -58,7 +60,8 @@ class Params:
     min_width_s: float = 0.5
     min_distance_s: float = 1.0
     min_events: int = 1
-    min_contrast: float = 0.1        # QC: cell must be >= 10 % brighter than background
+    min_contrast: float = 0.0         # QC (off by default): cell >= this fraction brighter than background
+    min_baseline_snr: float = 5.0     # QC: baseline >= this x the cell's own frame-to-frame noise
     burst_fraction: float = 0.2       # network burst = >= this fraction of responders active together
 
     def to_dict(self):
@@ -74,6 +77,13 @@ def extract_traces(stack: np.ndarray, labels: np.ndarray, bg_mask: np.ndarray | 
                    rings: np.ndarray | None = None, progress=None):
     """Mean intensity of every ROI in every frame -> (T, n) matrix, plus the
     background ROI trace (T,) and the local-ring traces (T, n)."""
+    from . import gpu
+
+    if gpu.available() and progress is None:
+        try:
+            return gpu.extract_traces(stack, labels, bg_mask, rings)
+        except Exception:  # out of GPU memory etc. -> CPU
+            gpu.free()
     T = stack.shape[0]
     n = int(labels.max())
     lab = labels.ravel()
@@ -257,11 +267,13 @@ def cell_table(labels, pixel_um, F, Fc, F0, dff_s, sigma, events, n_false, times
     base_counts = np.median(F0, 0)
     peak_counts = Fs.max(0)
     peak_increase = (Fs - F0).max(0)
+    count_noise = np.median(np.abs(np.diff(Fc, axis=0)), 0) / 0.6745 / np.sqrt(2)
+    base_snr = base_counts / np.maximum(count_noise, 1e-6)
     rows = []
     for i in range(1, n + 1):
         r = props.get(i)
         contrast = float(Fc[:, i - 1].mean() / bg_mean) if np.isfinite(bg_mean) and bg_mean > 0 else np.inf
-        qc = contrast >= p.min_contrast
+        qc = contrast >= p.min_contrast and base_snr[i - 1] >= p.min_baseline_snr
         e = g.get_group(i) if (g is not None and i in g.groups) else events.iloc[0:0]
         ne = len(e)
         y0, x0, y1, x1 = r.bbox if r is not None else (0, 0, 0, 0)
@@ -274,6 +286,7 @@ def cell_table(labels, pixel_um, F, Fc, F0, dff_s, sigma, events, n_false, times
             "mean_F": float(F[:, i - 1].mean()),
             "mean_Fc": float(Fc[:, i - 1].mean()),
             "contrast_vs_bg": contrast,
+            "baseline_snr": float(base_snr[i - 1]),
             "baseline_counts": float(base_counts[i - 1]),
             "peak_counts": float(peak_counts[i - 1]),
             "peak_increase_counts": float(peak_increase[i - 1]),

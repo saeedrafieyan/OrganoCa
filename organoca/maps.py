@@ -10,15 +10,16 @@ from .signal import bin2d, rolling_baseline, smooth_time, unbin2d
 
 
 # ---------------------------------------------------------------- drift
-def estimate_drift(stack: np.ndarray, block: int = 25, b: int = 2) -> np.ndarray:
+def estimate_drift(stack: np.ndarray, block: int = 25, b: int = 2, step: int = 5) -> np.ndarray:
     """Rigid (y, x) shift per frame in full-resolution pixels, relative to the
-    first block of frames. Estimated on block averages to beat noise."""
+    first block of frames. Estimated on block averages (every `step`-th frame
+    of each block) to beat noise; drift is slow, so sub-sampling loses nothing."""
     T = stack.shape[0]
     starts = list(range(0, T, block))
-    ref = bin2d(stack[:block].mean(0), b)
+    ref = bin2d(stack[:block:step].mean(0, dtype=np.float32), b)
     shifts, centers = [], []
     for s in starts:
-        img = bin2d(stack[s : s + block].mean(0), b)
+        img = bin2d(stack[s : s + block : step].mean(0, dtype=np.float32), b)
         sh, _, _ = phase_cross_correlation(ref, img, upsample_factor=10, normalization=None)
         shifts.append(np.asarray(sh) * b)
         centers.append(s + (min(block, T - s) - 1) / 2)
@@ -28,6 +29,7 @@ def estimate_drift(stack: np.ndarray, block: int = 25, b: int = 2) -> np.ndarray
 
 
 def apply_drift(stack: np.ndarray, shifts: np.ndarray, workers: int = 16) -> np.ndarray:
+    # (a GPU version exists in gpu.py but is transfer-bound and slower than this)
     from concurrent.futures import ThreadPoolExecutor
 
     out = np.empty_like(stack)
@@ -44,6 +46,12 @@ def apply_drift(stack: np.ndarray, shifts: np.ndarray, workers: int = 16) -> np.
 
 
 # ---------------------------------------------------------------- maps
+def map_binning(pixel_um: float) -> int:
+    """Spatial binning for the activity maps: about 0.6 um per binned pixel
+    (2 for a 20x / 0.29 um image, 1 for 10x images)."""
+    return max(1, int(round(0.6 / max(pixel_um, 1e-6))))
+
+
 def compute_maps(stack: np.ndarray, fps: float, baseline_window_s: float = 30.0,
                  baseline_percentile: float = 10.0, b: int = 2, smooth_frames: int = 3) -> dict:
     """Return full-resolution float32 images:
@@ -56,6 +64,13 @@ def compute_maps(stack: np.ndarray, fps: float, baseline_window_s: float = 30.0,
     corr                 : local correlation image (mean correlation of each pixel's
                            dF/F0 with its 8 neighbours) - high on active cell bodies
     """
+    from . import gpu
+
+    if gpu.available():
+        try:
+            return gpu.compute_maps(stack, fps, baseline_window_s, baseline_percentile, b, smooth_frames)
+        except Exception:  # out of GPU memory etc. -> CPU
+            gpu.free()
     T, Y, X = stack.shape
     out = {}
     # classic projections, in row chunks to limit temporaries
