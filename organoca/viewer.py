@@ -27,14 +27,16 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
 from .analysis import RANK_METRICS, Params, analyze, extract_traces, rank_cells
+from .figures import complete_axis
 from .io import read_nd2
 from .maps import apply_drift, compute_maps, estimate_drift, map_binning
-from .pipeline import (DetectParams, RankParams, load_prepared, out_dir_for, save_prepared, write_results)
+from .pipeline import (DetectParams, RankParams, load_params, load_prepared, out_dir_for, save_prepared,
+                       write_results)
 from .pipeline import build_rois
 from .segment import cells_in_mask, detect_cells, merge_masks, sample_mask
 
-TABLE_COLS = ["rank", "cell", "n_events", "max_amplitude_pct", "event_rate_per_min", "auc_pct_s_per_min",
-              "max_snr", "mean_fwhm_s"]
+TABLE_COLS = ["rank", "cell", "max_snr", "n_events", "max_amplitude_pct", "event_rate_per_min", "auc_pct_s_per_min",
+              "noise_pct", "mean_fwhm_s"]
 
 
 def _dspin(v, lo, hi, step, dec=2, suffix=""):
@@ -78,12 +80,7 @@ class Session:
         self.params = Params()
         self.detect = DetectParams()
         self.rank = RankParams()
-        pf = self.od / "params.json"
-        if pf.exists():
-            d = json.loads(pf.read_text())
-            self.params = Params.from_dict(d.get("analysis", {}))
-            self.rank = RankParams(**{k: v for k, v in d.get("ranking", {}).items()
-                                      if k in RankParams.__dataclass_fields__})
+        self.params, self.rank, self.old_params = load_params(self.od)
 
     @property
     def times(self):
@@ -218,21 +215,34 @@ class TracePanel(QWidget):
             e = res["events"]
             e = e[e.cell == cell]
             a1.plot(e.time_s, e.amplitude_pct, "v", color="tab:red", ms=5)
-            a1.axhline(params.min_amplitude * 100, color="tab:orange", lw=0.6, ls="--")
+            thr = None
+            if res.get("sigma") is not None:   # SNR threshold: k x baseline noise SD (changes with F0)
+                thr = np.maximum(params.k_sigma * res["sigma"][:, cell - 1], params.min_amplitude) * 100
+                a1.plot(times, thr, color="tab:orange", lw=0.7, ls="--")
+            else:
+                a1.axhline(params.min_amplitude * 100, color="tab:orange", lw=0.6, ls="--")
             flag = "" if row.qc_pass else "  [excluded by QC]"
             a1.set_title(f"Cell {cell}: {int(row.n_events)} events, max {row.max_amplitude_pct:.1f} %, "
-                         f"noise {row.noise_pct:.1f} %{flag}", fontsize=9)
+                         f"noise {row.noise_pct:.1f} %, SNR {row.max_snr:.1f}{flag}", fontsize=9)
+            y = dff[:, cell - 1]
+            top = max(float(np.nanmax(y)), 1.0)
+            if thr is not None:      # keep (at least the lowest part of) the threshold line in view
+                top = max(top, float(np.nanmin(thr)) * 1.05)
+            complete_axis(a1, "y", min(0.0, float(np.nanmin(y))), top)
         else:
             a1.set_title("click a cell to see its trace", fontsize=9)
         a1.set_ylabel("ΔF/F0 (%)")
+        a1.set_xlabel("Time (s)")
+        a1.tick_params(labelbottom=True)
         resp = cells.responder.to_numpy()
         if resp.any():
             a2.plot(times, dff[:, resp], color="0.75", lw=0.3, alpha=0.6)
             a2.plot(times, dff[:, resp].mean(1), color="k", lw=1.3)
+            complete_axis(a2, "y", min(0.0, float(np.nanmin(dff[:, resp]))), max(float(np.nanmax(dff[:, resp])), 1.0))
         a2.set_title(f"{int(resp.sum())} responding cells (grey) and mean (black)", fontsize=9)
         a2.set_xlabel("Time (s)")
         a2.set_ylabel("ΔF/F0 (%)")
-        a2.set_xlim(times[0], times[-1])
+        complete_axis(a2, "x", float(times[0]), float(times[-1]))
         self.cursor1 = a1.axvline(t_now if t_now is not None else times[0], color="tab:blue", lw=0.8)
         self.cursor2 = a2.axvline(t_now if t_now is not None else times[0], color="tab:blue", lw=0.8)
         self.canvas.draw_idle()
@@ -328,7 +338,7 @@ class ControlPanel(QWidget):
         self.baseline = QComboBox()
         self.baseline.addItems(["rolling", "min", "percentile", "window"])
         self.baseline.setCurrentText(p.baseline)
-        self.baseline.setToolTip("rolling: running low percentile (follows bleaching)\n"
+        self.baseline.setToolTip("rolling: smooth curve through the quiet frames (follows bleaching)\n"
                                  "min: Fmin of each cell (protocol step 18)\n"
                                  "percentile: one low percentile of the whole trace\n"
                                  "window: mean of a time window (e.g. before stimulation)")
@@ -336,9 +346,31 @@ class ControlPanel(QWidget):
         self.bpct = _dspin(p.baseline_percentile, 1, 50, 1, 0, " %")
         self.t0 = _dspin(p.baseline_t0, 0, 10000, 1, 1, " s")
         self.t1 = _dspin(p.baseline_t1, 0, 10000, 1, 1, " s")
-        self.k = _dspin(p.k_sigma, 1, 20, 0.5, 1, " SD")
+        self.bwin.setToolTip("slower changes than this follow the baseline (bleaching), faster ones are signal")
+        self.smethod = QComboBox()
+        self.smethod.addItems(["savgol", "gaussian", "mean"])
+        self.smethod.setCurrentText(p.smooth_method)
+        self.smethod.setToolTip("savgol: Savitzky-Golay, keeps the height of fast transients\n"
+                                "gaussian: Gaussian kernel (window = FWHM)\nmean: moving average")
+        self.ssec = _dspin(p.smooth_s, 0, 10, 0.1, 2, " s")
+        self.ssec.setToolTip("smoothing window before baseline and event detection (0 = off)")
+        self.bgsm = _dspin(p.bg_smooth_s, 0, 30, 0.5, 1, " s")
+        self.bgsm.setToolTip("temporal smoothing of the background trace (0 = off)")
+        self.k = _dspin(p.k_sigma, 1, 50, 0.5, 1, " SD")
+        self.k.setToolTip("SNR: the event amplitude (dF/F0 at the peak) must be at least this many\n"
+                          "baseline noise SDs. The noise is measured in the quiet frames of each cell.")
         self.amp = _dspin(p.min_amplitude * 100, 0, 500, 1, 1, " %")
+        self.kprom = _dspin(p.k_prominence, 0, 50, 0.5, 1, " SD")
+        self.kprom.setToolTip("the peak must stand out from the surrounding dips by this many noise SDs")
+        self.prom = _dspin(p.min_prominence * 100, 0, 500, 1, 1, " %")
+        self.prom.setToolTip("the peak must stand out from the surrounding dips by at least this dF/F0")
+        self.relprom = _dspin(p.min_rel_prominence * 100, 0, 100, 5, 0, " %")
+        self.relprom.setToolTip("between two events the signal must fall back by at least this % of the peak;\n"
+                                "shoulders and ripples on one transient are not counted as extra events")
         self.width = _dspin(p.min_width_s, 0, 30, 0.1, 1, " s")
+        self.dist = _dspin(p.min_distance_s, 0, 60, 0.5, 1, " s")
+        self.edge = _dspin(p.edge_s, 0, 30, 0.5, 1, " s")
+        self.edge.setToolTip("peaks this close to the start or end of the recording are ignored")
         self.minev = _ispin(p.min_events, 1, 100)
         self.contrast = _dspin(p.min_contrast * 100, 0, 500, 5, 0, " %")
         self.contrast.setToolTip("0 = off. Depends on the camera offset; prefer the baseline SNR check.")
@@ -351,9 +383,17 @@ class ControlPanel(QWidget):
         f.addRow("  percentile", self.bpct)
         f.addRow("  window from", self.t0)
         f.addRow("  window to", self.t1)
-        f.addRow("event threshold (k × noise)", self.k)
+        f.addRow("smoothing", self.smethod)
+        f.addRow("  smoothing window", self.ssec)
+        f.addRow("  background smoothing", self.bgsm)
+        f.addRow("event SNR (amplitude / noise)", self.k)
         f.addRow("min. event amplitude", self.amp)
+        f.addRow("min. prominence (× noise)", self.kprom)
+        f.addRow("min. prominence", self.prom)
+        f.addRow("fall between events", self.relprom)
         f.addRow("min. event width (FWHM)", self.width)
+        f.addRow("min. time between events", self.dist)
+        f.addRow("ignore start / end", self.edge)
         f.addRow("responder: min. events", self.minev)
         f.addRow("QC: min. baseline SNR", self.snr)
         f.addRow("QC: min. brightness vs bg", self.contrast)
@@ -402,9 +442,9 @@ class ControlPanel(QWidget):
         self.timer.setInterval(250)
         self.timer.timeout.connect(app.reanalyze)
         for w in (self.bwin, self.bpct, self.t0, self.t1, self.k, self.amp, self.width, self.minev, self.contrast,
-                  self.snr):
+                  self.snr, self.ssec, self.bgsm, self.kprom, self.prom, self.relprom, self.dist, self.edge):
             w.valueChanged.connect(self._changed)
-        for w in (self.background, self.baseline):
+        for w in (self.background, self.baseline, self.smethod):
             w.currentIndexChanged.connect(self._changed)
         for w in (self.minval, self.topn):
             w.valueChanged.connect(self._rank_changed)
@@ -423,7 +463,8 @@ class ControlPanel(QWidget):
         widgets = [self.flow, self.cellprob, self.diam, self.src_mean, self.src_act, self.restrict, self.s_smooth,
                    self.s_offset, self.bg_mode, self.bg_in, self.bg_out, self.background, self.baseline, self.bwin,
                    self.bpct, self.t0, self.t1, self.k, self.amp, self.width, self.minev, self.contrast, self.snr,
-                   self.s_piece, self.metric,
+                   self.s_piece, self.smethod, self.ssec, self.bgsm, self.kprom, self.prom, self.relprom, self.dist,
+                   self.edge, self.metric,
                    self.use_min, self.minval, self.topn, self.resp_only]
         for w in widgets:
             w.blockSignals(True)
@@ -444,9 +485,17 @@ class ControlPanel(QWidget):
         self.bpct.setValue(p.baseline_percentile)
         self.t0.setValue(p.baseline_t0)
         self.t1.setValue(p.baseline_t1)
+        self.smethod.setCurrentText(p.smooth_method)
+        self.ssec.setValue(p.smooth_s)
+        self.bgsm.setValue(p.bg_smooth_s)
         self.k.setValue(p.k_sigma)
         self.amp.setValue(p.min_amplitude * 100)
+        self.kprom.setValue(p.k_prominence)
+        self.prom.setValue(p.min_prominence * 100)
+        self.relprom.setValue(p.min_rel_prominence * 100)
         self.width.setValue(p.min_width_s)
+        self.dist.setValue(p.min_distance_s)
+        self.edge.setValue(p.edge_s)
         self.minev.setValue(p.min_events)
         self.contrast.setValue(p.min_contrast * 100)
         self.snr.setValue(p.min_baseline_snr)
@@ -463,8 +512,12 @@ class ControlPanel(QWidget):
         """Settings as shown in the panel (also used for batch runs from the Project tab)."""
         p = Params(background=self.background.currentText(), baseline=self.baseline.currentText(),
                    baseline_window_s=self.bwin.value(), baseline_percentile=self.bpct.value(),
-                   baseline_t0=self.t0.value(), baseline_t1=self.t1.value(), k_sigma=self.k.value(),
-                   min_amplitude=self.amp.value() / 100, min_width_s=self.width.value(),
+                   baseline_t0=self.t0.value(), baseline_t1=self.t1.value(),
+                   smooth_method=self.smethod.currentText(), smooth_s=self.ssec.value(),
+                   bg_smooth_s=self.bgsm.value(), k_sigma=self.k.value(),
+                   min_amplitude=self.amp.value() / 100, k_prominence=self.kprom.value(),
+                   min_prominence=self.prom.value() / 100, min_rel_prominence=self.relprom.value() / 100,
+                   min_width_s=self.width.value(), min_distance_s=self.dist.value(), edge_s=self.edge.value(),
                    min_events=self.minev.value(), min_contrast=self.contrast.value() / 100,
                    min_baseline_snr=self.snr.value())
         d = DetectParams(sources=[k for k, w in (("mean", self.src_mean), ("dff_max", self.src_act))
@@ -483,15 +536,7 @@ class ControlPanel(QWidget):
         s = self.app.s
         if s is None:
             return
-        s.params = Params(background=self.background.currentText(), baseline=self.baseline.currentText(),
-                          baseline_window_s=self.bwin.value(), baseline_percentile=self.bpct.value(),
-                          baseline_t0=self.t0.value(), baseline_t1=self.t1.value(), k_sigma=self.k.value(),
-                          min_amplitude=self.amp.value() / 100, min_width_s=self.width.value(),
-                          min_events=self.minev.value(), min_contrast=self.contrast.value() / 100,
-                          min_baseline_snr=self.snr.value())
-        s.rank = RankParams(metric=self.metric.currentData(), top_n=self.topn.value(),
-                            min_value=self.minval.value() if self.use_min.isChecked() else None,
-                            responders_only=self.resp_only.isChecked())
+        s.params, _, s.rank = self.current()
         srcs = [k for k, w in (("mean", self.src_mean), ("dff_max", self.src_act)) if w.isChecked()] or ["mean"]
         s.detect.sources = srcs
         s.detect.flow_threshold = self.flow.value()
@@ -559,7 +604,9 @@ class App:
         self.cell = None
         self.s = Session(path, out_root, data_root, od)
         self.panel.set_values(self.s.params, self.s.detect, self.s.rank)
-        self.panel.title.setText(f"<b>{Path(path).name}</b><br><small>{self.s.od}</small>")
+        note = ("<br><small style='color:#d08000'>saved with an older version: the current event criteria are "
+                "shown; press Save to update the results</small>") if self.s.old_params else ""
+        self.panel.title.setText(f"<b>{Path(path).name}</b><br><small>{self.s.od}</small>{note}")
         self.viewer.title = f"OrganoCa - {Path(path).name}"
         self.traces.draw(None, None, None, None)
         self.table.setRowCount(0)

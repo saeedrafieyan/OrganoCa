@@ -29,27 +29,47 @@ def _add_analysis_args(ap):
     g.add_argument("--baseline-percentile", type=float, default=d.baseline_percentile)
     g.add_argument("--baseline-t0", type=float, default=d.baseline_t0, help="start of F0 window (s), --baseline window")
     g.add_argument("--baseline-t1", type=float, default=d.baseline_t1, help="end of F0 window (s), --baseline window")
-    g.add_argument("--k-sigma", type=float, default=d.k_sigma, help="event threshold in noise SDs")
+    g.add_argument("--smooth-method", choices=["savgol", "gaussian", "mean"], default=d.smooth_method,
+                   help="smoothing before baseline and event detection")
+    g.add_argument("--smooth-s", type=float, default=d.smooth_s, help="smoothing window (s)")
+    g.add_argument("--bg-smooth-s", type=float, default=d.bg_smooth_s,
+                   help="temporal smoothing of the background trace (s, 0 = off)")
+    g.add_argument("--k-sigma", type=float, default=d.k_sigma,
+                   help="event amplitude must be >= this many baseline noise SDs (SNR)")
     g.add_argument("--min-amplitude", type=float, default=d.min_amplitude * 100, help="minimum event dF/F0 in %%")
-    g.add_argument("--min-width-s", type=float, default=d.min_width_s)
+    g.add_argument("--k-prominence", type=float, default=d.k_prominence,
+                   help="event prominence must be >= this many baseline noise SDs")
+    g.add_argument("--min-prominence", type=float, default=d.min_prominence * 100,
+                   help="event prominence must be >= this dF/F0 in %%")
+    g.add_argument("--min-rel-prominence", type=float, default=d.min_rel_prominence * 100,
+                   help="between two events the signal must fall >= this %% of the peak")
+    g.add_argument("--min-width-s", type=float, default=d.min_width_s, help="minimum event FWHM (s)")
+    g.add_argument("--min-distance-s", type=float, default=d.min_distance_s, help="minimum time between events (s)")
+    g.add_argument("--edge-s", type=float, default=d.edge_s,
+                   help="ignore peaks this close to the start or end of the recording (s)")
     g.add_argument("--min-events", type=int, default=d.min_events, help="events needed to count as responder")
     g.add_argument("--min-contrast", type=float, default=d.min_contrast * 100,
                    help="QC (0 = off): cell must be this %% brighter than background")
     g.add_argument("--min-baseline-snr", type=float, default=d.min_baseline_snr,
                    help="QC: baseline must be this many times the cell's own noise")
     r = ap.add_argument_group("ranking")
-    r.add_argument("--rank-by", choices=list(RANK_METRICS), default="max_amplitude_pct")
+    r.add_argument("--rank-by", choices=list(RANK_METRICS), default=RankParams().metric)
     r.add_argument("--top-n", type=int, default=20)
     r.add_argument("--min-value", type=float, default=None)
+    r.add_argument("--all-cells", action="store_true",
+                   help="rank all cells that pass QC, not only responding cells")
 
 
 def _params(a) -> tuple[Params, RankParams]:
     p = Params(background=a.background, baseline=a.baseline, baseline_window_s=a.baseline_window_s,
                baseline_percentile=a.baseline_percentile,
-               baseline_t0=a.baseline_t0, baseline_t1=a.baseline_t1, k_sigma=a.k_sigma, min_amplitude=a.min_amplitude / 100,
-               min_width_s=a.min_width_s, min_events=a.min_events, min_contrast=a.min_contrast / 100,
-               min_baseline_snr=a.min_baseline_snr)
-    return p, RankParams(metric=a.rank_by, top_n=a.top_n, min_value=a.min_value)
+               baseline_t0=a.baseline_t0, baseline_t1=a.baseline_t1, smooth_method=a.smooth_method,
+               smooth_s=a.smooth_s, bg_smooth_s=a.bg_smooth_s, k_sigma=a.k_sigma, min_amplitude=a.min_amplitude / 100,
+               k_prominence=a.k_prominence, min_prominence=a.min_prominence / 100,
+               min_rel_prominence=a.min_rel_prominence / 100, min_width_s=a.min_width_s,
+               min_distance_s=a.min_distance_s, edge_s=a.edge_s, min_events=a.min_events,
+               min_contrast=a.min_contrast / 100, min_baseline_snr=a.min_baseline_snr)
+    return p, RankParams(metric=a.rank_by, top_n=a.top_n, min_value=a.min_value, responders_only=not a.all_cells)
 
 
 def main(argv=None):

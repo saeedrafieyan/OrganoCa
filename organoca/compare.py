@@ -27,9 +27,9 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from .analysis import Params, analyze  # noqa: E402
-from .figures import STYLE, _save  # noqa: E402
+from .figures import STYLE, _save, complete_axis  # noqa: E402
 from .io import acquisition_settings  # noqa: E402
-from .pipeline import load_prepared  # noqa: E402
+from .pipeline import load_params, load_prepared  # noqa: E402
 
 COLORS = ("#3b75af", "#e1812c")  # A, B
 
@@ -187,7 +187,31 @@ def _fmt_p(p):
     return "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
 
 
-def _violin(ax, a, b, labels, ylabel, stat=None):
+def _range(*arrays, floor0=True):
+    """(low, high) of all finite values; low is at most 0 when `floor0`. None if there are no values."""
+    v = np.concatenate([np.asarray(x, float).ravel() for x in arrays]) if arrays else np.array([])
+    v = v[np.isfinite(v)]
+    if len(v) == 0:
+        return None
+    lo, hi = float(v.min()), float(v.max())
+    return (min(0.0, lo) if floor0 else lo), hi
+
+
+def _integer_ticks(ax, hi):
+    """Re-tick a completed y axis on whole numbers, still ending on a labelled tick at or above `hi`."""
+    from matplotlib.ticker import MaxNLocator
+
+    bottom = ax.get_ylim()[0]
+    hi = max(hi, bottom + 1)
+    t = MaxNLocator(nbins=5, steps=[1, 2, 5, 10], integer=True).tick_values(bottom, hi)
+    end = t[t >= hi - 1e-9]
+    end = float(end[0]) if len(end) else float(hi)
+    t = t[(t >= bottom - 1e-9) & (t <= end + 1e-9)]
+    ax.set_ylim(bottom, end)
+    ax.set_yticks(t)
+
+
+def _violin(ax, a, b, labels, ylabel, stat=None, xlabel="Recording"):
     data = [np.asarray(a, float), np.asarray(b, float)]
     data = [d[np.isfinite(d)] for d in data]
     rng = np.random.default_rng(1)
@@ -199,7 +223,8 @@ def _violin(ax, a, b, labels, ylabel, stat=None):
                 body.set_edgecolor("none")
                 body.set_alpha(0.35)
         if len(d):
-            ax.scatter(i + rng.uniform(-0.16, 0.16, len(d)), d, s=5, color=COLORS[i], alpha=0.8, lw=0, zorder=3)
+            ax.scatter(i + rng.uniform(-0.16, 0.16, len(d)), d, s=5, color=COLORS[i], alpha=0.8, lw=0, zorder=3,
+                       clip_on=False)
             med = np.median(d)
             q1, q3 = np.percentile(d, [25, 75])
             ax.plot([i - 0.25, i + 0.25], [med, med], color="k", lw=1.6, zorder=4)
@@ -207,7 +232,14 @@ def _violin(ax, a, b, labels, ylabel, stat=None):
     ax.set_xticks([0, 1])
     ax.set_xticklabels([f"{labels[0]}\nn={len(data[0])}", f"{labels[1]}\nn={len(data[1])}"])
     ax.set_xlim(-0.6, 1.6)
+    ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
+    # y scale from 0 (or the lowest value, if negative) to a labelled tick at or just above the highest value
+    lo, hi = _range(*data) or (0.0, 1.0)
+    complete_axis(ax, "y", lo, hi)
+    allv = np.concatenate(data)
+    if len(allv) and np.all(allv == np.round(allv)) and np.any(ax.get_yticks() != np.round(ax.get_yticks())):
+        _integer_ticks(ax, hi)       # whole-number data (event counts): no ticks at 2.5 events
     if stat is not None:
         txt = f"{_fmt_p(stat['p_holm'])}  (Holm)\nδ = {stat['cliffs_delta']:+.2f} {stat['effect']}"
         ax.set_title(txt, fontsize=7)
@@ -248,22 +280,25 @@ def make_figures(A: dict, B: dict, ga, gb, cstats, kstats, fd: Path, opts: Compa
     files = {}
     with plt.rc_context(STYLE):
         # 1. key figure: how many respond vs how strongly
-        fig, axs = plt.subplots(1, 4, figsize=(8.6, 2.9))
+        fig, axs = plt.subplots(1, 4, figsize=(8.6, 3.1))
         fr = [kstats.loc[2, "A"], kstats.loc[2, "B"]]
         ax = axs[0]
-        ax.bar([0, 1], fr, color=COLORS, edgecolor="k", width=0.6)
-        for i, (g, f) in enumerate(((ga, fr[0]), (gb, fr[1]))):
-            ax.text(i, f + 0.02, f"{int(g.responder.sum())}/{len(g)}", ha="center", fontsize=7)
+        ax.bar([0, 1], np.nan_to_num(np.asarray(fr, float)), color=COLORS, edgecolor="k", width=0.6)
         ax.set_xticks([0, 1])
-        ax.set_xticklabels([la, lb])
-        ax.set_ylim(0, max(1.0, max(fr) * 1.25))
+        # responding / analysed cells under each bar, so nothing has to sit above the bars
+        ax.set_xticklabels([f"{lab}\n{int(g.responder.sum())}/{len(g)}" for lab, g in ((la, ga), (lb, gb))])
+        ax.set_xlim(-0.6, 1.6)
+        ax.set_xlabel("Recording")
         ax.set_ylabel("Fraction of responding cells")
+        complete_axis(ax, "y", 0.0, 1.0)
         ax.set_title(f"{_fmt_p(kstats.loc[2, 'p'])} (Fisher)", fontsize=7)
         for ax, m in zip(axs[1:], INTENSITY_METRICS):
             _violin(ax, sel_a[m], sel_b[m], (la, lb), dict(COMPARE_METRICS)[m], st.loc[m])
             if not counts_comparable and m != "max_amplitude_pct":
-                ax.text(0.5, -0.30, "imaging settings differ -\nnot directly comparable", transform=ax.transAxes,
-                        ha="center", va="top", fontsize=6.5, color="#c00000", fontweight="bold")
+                # anchored to the bottom of the x-axis label, so it never overlaps it
+                ax.annotate("imaging settings differ -\nnot directly comparable", xy=(0.5, 0),
+                            xycoords=ax.xaxis.label, xytext=(0, -3), textcoords="offset points",
+                            ha="center", va="top", fontsize=6.5, color="#c00000", fontweight="bold")
         fig.suptitle(f"How many cells respond, and how strongly ({who})\nA = {A['label']}   |   B = {B['label']}",
                      fontsize=8)
         fig.tight_layout()
@@ -274,23 +309,30 @@ def make_figures(A: dict, B: dict, ga, gb, cstats, kstats, fd: Path, opts: Compa
         fig, axs = plt.subplots(1, 2, figsize=(10, 3.9))
         allv = np.concatenate([ga.loc[ga.responder, "max_amplitude_pct"], gb.loc[gb.responder, "max_amplitude_pct"]])
         vmax = float(np.percentile(allv, 95)) if len(allv) else 1.0
+        # colour scale 0 .. a round value, so the top of the colour bar is labelled
+        from matplotlib.ticker import MaxNLocator
+        cticks = MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10]).tick_values(0, max(vmax, 1e-6))
+        cticks = cticks[(cticks >= 0) & (cticks <= cticks[np.searchsorted(cticks, vmax - 1e-9)] + 1e-9)]
+        vmax = float(cticks[-1])
         sm = None
         for ax, R, g, lab in ((axs[0], A, ga, "A"), (axs[1], B, gb, "B")):
             sm = _cell_map(ax, R["prep"]["maps"]["mean"], R["prep"]["labels"], g, R["prep"].get("sample_mask"),
                            "max_amplitude_pct", 0, vmax,
                            f"{lab}: {R['label']}\n{int(g.responder.sum())} of {len(g)} cells responding")
         cb = fig.colorbar(sm, ax=axs, fraction=0.02, pad=0.01)
+        cb.set_ticks(cticks)
         cb.set_label("Peak ΔF/F$_0$ (%)  (same scale)")
         fig.text(0.01, 0.01, "coloured = responding cell (colour = peak ΔF/F0), grey outline = silent cell, "
                  "green = sample outline", fontsize=6)
         _save(fig, fd / "compare_maps")
         files["Maps"] = fd / "compare_maps.png"
 
-        # 3. traces
-        fig, axs = plt.subplots(1, 3, figsize=(10, 2.7), sharey=True)
-        ymax = 0
+        # 3. traces - every panel carries its own labelled time and dF/F0 axes
+        fig, axs = plt.subplots(1, 3, figsize=(10, 2.8))
+        ys, means, t_all = [], [], []
         for ax, R, g, c, lab in ((axs[0], A, ga, COLORS[0], "A"), (axs[1], B, gb, COLORS[1], "B")):
             t = R["prep"]["times"]
+            t_all.append(t)
             y = R["res"]["dff_s"][:, g.loc[g.responder, "cell"].to_numpy() - 1] * 100
             if y.shape[1]:
                 ax.plot(t, y, color="0.8", lw=0.3, rasterized=True)
@@ -298,22 +340,31 @@ def make_figures(A: dict, B: dict, ga, gb, cstats, kstats, fd: Path, opts: Compa
                 axs[2].plot(t, y.mean(1), color=c, lw=1.2, label=lab)
                 sem = y.std(1, ddof=1) / np.sqrt(y.shape[1]) if y.shape[1] > 1 else np.zeros(len(t))
                 axs[2].fill_between(t, y.mean(1) - sem, y.mean(1) + sem, color=c, alpha=0.25, lw=0)
-                ymax = max(ymax, np.percentile(y, 99.9))
-            ax.set_title(f"{lab}: {int(g.responder.sum())} responding cells", fontsize=8)
-            ax.set_xlabel("Time (s)")
-        axs[0].set_ylabel("ΔF/F$_0$ (%)")
+                ys.append(y)
+                means += [y.mean(1) - sem, y.mean(1) + sem]
+            nr = int(g.responder.sum())
+            ax.set_title(f"{lab}: {nr} responding cell{'' if nr == 1 else 's'}", fontsize=8)
+            complete_axis(ax, "x", float(t[0]), float(t[-1]))
         axs[2].set_title("Mean ± SEM of responding cells", fontsize=8)
-        axs[2].set_xlabel("Time (s)")
-        axs[2].legend(frameon=False, fontsize=7)
+        complete_axis(axs[2], "x", min(float(t[0]) for t in t_all), max(float(t[-1]) for t in t_all))
+        # A and B on the same dF/F0 scale (min(0, lowest) .. highest of either), the mean panel on its own
+        yr = _range(*ys) or (0.0, 10.0)
+        for ax in axs[:2]:
+            complete_axis(ax, "y", yr[0], max(yr[1], 1.0))
+        mr = _range(*means) or (0.0, 1.0)
+        complete_axis(axs[2], "y", mr[0], max(mr[1], 1.0))
+        if means:
+            axs[2].legend(frameon=False, fontsize=7, loc="best")
         for ax in axs:
             ax.axhline(0, color="0.5", lw=0.5, ls=":")
-        axs[0].set_ylim(top=max(ymax * 1.05, 10))
+            ax.set_xlabel("Time (s)")
+            ax.set_ylabel("ΔF/F$_0$ (%)")
         fig.tight_layout()
         _save(fig, fd / "compare_traces")
         files["Traces"] = fd / "compare_traces.png"
 
         # 4. all distributions
-        fig, axs = plt.subplots(2, 5, figsize=(11, 5))
+        fig, axs = plt.subplots(2, 5, figsize=(11, 5.6))
         for ax, (m, lab) in zip(axs.ravel(), COMPARE_METRICS):
             _violin(ax, sel_a[m], sel_b[m], (la, lb), lab, st.loc[m])
         fig.suptitle(f"Per-cell distributions ({who}); line = median, bar = IQR, δ = Cliff's delta (B vs A)",
@@ -323,16 +374,22 @@ def make_figures(A: dict, B: dict, ga, gb, cstats, kstats, fd: Path, opts: Compa
         files["All metrics"] = fd / "compare_distributions.png"
 
         # 5. cumulative distributions of the intensity measures
-        fig, axs = plt.subplots(1, 3, figsize=(9, 2.7))
+        fig, axs = plt.subplots(1, 3, figsize=(9, 2.8))
         for ax, m in zip(axs, INTENSITY_METRICS):
+            vals = []
             for d, c, lab in ((sel_a[m], COLORS[0], "A"), (sel_b[m], COLORS[1], "B")):
-                v = np.sort(d.dropna().to_numpy(float))
+                v = np.sort(d.to_numpy(float))
+                v = v[np.isfinite(v)]
                 if len(v):
-                    ax.step(v, np.arange(1, len(v) + 1) / len(v), where="post", color=c, lw=1.3, label=lab)
+                    # clip_on=False: the final step at 1.0 lies on the top edge of the axes
+                    ax.step(v, np.arange(1, len(v) + 1) / len(v), where="post", color=c, lw=1.3, label=lab,
+                            clip_on=False, marker="o" if len(v) == 1 else None, ms=3)
+                    vals.append(v)
             ax.set_xlabel(dict(COMPARE_METRICS)[m])
             ax.set_ylabel("Fraction of cells ≤ x")
-            ax.set_ylim(0, 1.02)
-        axs[0].legend(frameon=False, fontsize=7)
+            complete_axis(ax, "x", *(_range(*vals) or (0.0, 1.0)))
+            complete_axis(ax, "y", 0.0, 1.0)
+        axs[0].legend(frameon=False, fontsize=7, loc="lower right")
         fig.suptitle(f"Cumulative distributions ({who}): a curve further right = brighter cells", fontsize=8)
         fig.tight_layout()
         _save(fig, fd / "compare_cumulative")
@@ -350,8 +407,7 @@ def _load(od: Path, params: Params, tag: str) -> dict:
 
 
 def _saved_params(od: Path) -> Params | None:
-    f = od / "params.json"
-    return Params.from_dict(json.loads(f.read_text())["analysis"]) if f.exists() else None
+    return load_params(od)[0] if (od / "params.json").exists() else None
 
 
 def compare(rec_a, rec_b, results_root="results", out_dir=None, opts: CompareOptions | None = None,

@@ -212,13 +212,12 @@ def extract_traces(stack: np.ndarray, labels: np.ndarray, bg_mask=None, rings=No
         F[s:e] = (acc / cnt).cpu().numpy()
         if bg_idx is not None and len(bg_idx):
             vals = fr[:, bg_idx]
-            # numpy-style median (mean of the two middle values for even counts)
+            # interquartile mean: robust to dust like the median, but not rounded to whole counts
             k = vals.shape[1]
-            if k % 2:
-                med = vals.kthvalue((k + 1) // 2, dim=1).values
-            else:
-                med = 0.5 * (vals.kthvalue(k // 2, dim=1).values + vals.kthvalue(k // 2 + 1, dim=1).values)
-            bg[s:e] = med.cpu().numpy()
+            q1 = vals.kthvalue(max(1, int(np.ceil(0.25 * k))), dim=1, keepdim=True).values
+            q3 = vals.kthvalue(max(1, int(np.ceil(0.75 * k))), dim=1, keepdim=True).values
+            m = ((vals >= q1) & (vals <= q3)).float()
+            bg[s:e] = ((vals * m).sum(1) / m.sum(1).clamp(min=1)).cpu().numpy()
         if ring is not None:
             racc = torch.zeros((e - s, n), dtype=torch.float32, device=dev)
             racc.index_add_(1, rsub, fr[:, ridx])

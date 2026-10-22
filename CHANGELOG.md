@@ -6,6 +6,65 @@ All notable changes to OrganoCa are listed here. Versions follow
 - MINOR: new features.
 - PATCH: bug fixes.
 
+## [0.4.0] - 2026-10-22
+
+Results change: fewer, more reliable events and responders (see below). Re-analyse
+existing results (`organoca reanalyze <results>` or *Apply criteria to all*); a full
+re-run (`organoca run <data> --force`) also re-measures the background.
+
+### Fixed (false positives reported in the review of v0.3.0 results)
+- **Noise-only traces counted as responders and ranked at the top.** The noise of
+  each cell is now estimated self-consistently from its quiet frames: centre = most
+  frequent value, SD = spread below it, so slow and correlated fluctuations (typical
+  of dim cells in low-magnification recordings) are part of the noise. It follows the
+  baseline (sigma = noise in counts / F0(t)), so a dim cell whose noise grows as it
+  bleaches gets a correspondingly higher threshold. An event needs an amplitude of at
+  least 5x this baseline noise (SNR) and an FWHM of at least 1 s.
+- **False-event estimate.** The complete analysis (baseline included) is now run on
+  upside-down copies of the non-responding cells' traces, so correlated noise and
+  artefacts are seen as well. The old estimate (detector on the mirrored trace only)
+  could not see them.
+- Cells touching the image border are excluded (QC).
+- **Several peaks marked on one transient.** An event now needs a prominence of at
+  least 15 % dF/F0 and 3x the noise (dips measured on a 1-s average, so one noisy
+  frame cannot split a transient), the signal must fall back by at least half of
+  the peak before the next event, and events must be at least 2 s apart. Shoulders,
+  ripples on the crest or the decay, and baseline bumps are no longer counted.
+- **Peaks on decaying starts and steps.** A trace that only decays from the start of
+  the recording has no event; a peak cut off by the start or end needs a recorded rise
+  (fall) of at least 15 %; after a peak the raw intensity must come back down, so steps
+  (focus or ROI shifts) are not events. Events cut by the recording are flagged.
+- **Steps in dF/F0 traces.** The baseline is now a smooth curve fitted through the
+  quiet frames only (Whittaker smoother, coarse to fine); the previous refinement
+  could jump and cut transients off. It no longer follows oscillations or long
+  responses, and is not extrapolated upwards into unobserved starts or ends.
+- Very short recordings (< 20 frames) no longer crash; missing background frames are
+  interpolated instead of silently switching background subtraction off; with the
+  baselines min / percentile / window events are measured from the noise centre.
+- **Background in whole counts.** The background ROI is now the interquartile mean
+  of its pixels (was the median, which moves in steps of one count, i.e. 10-25 %
+  dF/F0 for dim cells), smoothed over 2 s.
+- **Axes.** Every panel of every figure is labelled ("Time (s)", "dF/F0 (%)", ...),
+  shows its tick values, and every axis starts and ends on a labelled value.
+- A recording without responders gets a "no responding cells" figure instead of
+  keeping an outdated one.
+
+### Changed
+- Savitzky-Golay smoothing (0.7 s) before baseline and event detection
+  (`--smooth-method`, `--smooth-s`), instead of a 0.3 s moving average.
+- Top cells are ranked by signal-to-noise (largest event / baseline noise SD) by default.
+- QC: minimum baseline SNR raised from 5 to 10 (cells only a few counts above the
+  background are excluded).
+- Network bursts keep their own minimum spacing (1 s, `burst_min_distance_s`).
+- Settings saved by older versions (`params.json` without a version) are not reused
+  for the event criteria whose meaning changed; the viewer says so.
+- `--all-cells`: rank all QC-passing cells, not only responders (also from the app).
+- Peaks within 1 s of the start or end are ignored; a response already under way when
+  the recording starts, or not yet over when it ends, is still detected.
+- New options in the Recording panel and on the command line: `--k-prominence`,
+  `--min-prominence`, `--min-rel-prominence`, `--min-distance-s`, `--edge-s`,
+  `--bg-smooth-s`. The trace plot shows each cell's SNR threshold.
+
 ## [0.3.0] - 2026-10-16
 
 ### Added

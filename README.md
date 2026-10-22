@@ -2,7 +2,7 @@
 
 **Automated calcium-imaging analysis of organoids (Fluo-4, Nikon `.nd2`).**
 
-![version](https://img.shields.io/badge/version-0.3.0-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-green)
+![version](https://img.shields.io/badge/version-0.4.0-blue) ![license](https://img.shields.io/badge/license-Apache--2.0-green)
 <!-- After the first Zenodo release, add the DOI badge Zenodo gives you here -->
 
 > **Using OrganoCa in your research? Please cite it** (see [How to cite](#15-how-to-cite)).
@@ -107,7 +107,7 @@ Without the window:
 | Open the OrganoCa window | `OrganoCa.bat` (or drag a data folder onto it) | `.venv/Scripts/python.exe -m organoca` |
 | Analyse a whole folder and compare its groups | drag the folder onto `organoca_run_all.bat` | `.venv/Scripts/python.exe -m organoca run "D:/Experiment"` |
 | Group comparisons again (e.g. other plots) | – | `.venv/Scripts/python.exe -m organoca groups "D:/Experiment/OrganoCa_results"` |
-| Re-analyse with new event criteria (seconds) | – | `.venv/Scripts/python.exe -m organoca reanalyze "D:/Experiment/OrganoCa_results" --k-sigma 4` |
+| Re-analyse with new event criteria (seconds) | – | `.venv/Scripts/python.exe -m organoca reanalyze "D:/Experiment/OrganoCa_results" --k-sigma 6` |
 
 Recordings that were already analysed are skipped, so adding new files to the folder and running again only processes the new ones.
 
@@ -254,18 +254,25 @@ Buttons:
 | Option | Default | What it does |
 |---|---|---|
 | **Background** (`--background`) | global | *global*: subtracts the orange background ROI, frame by frame (FIJI protocol step 17). *local*: subtracts 0.7 × a ring around each cell instead, for dense tissue. *none*: no subtraction. |
-| **Baseline F0** (`--baseline`) | rolling | *rolling*: a baseline that follows photobleaching and slow decay (recommended for event detection). *min*: the cell's lowest value (FIJI protocol step 18). *percentile*: one low value for the whole recording. *window*: the mean over a chosen time period (e.g. before stimulation). |
-| **Rolling window** (`--baseline-window-s`) | 30 s | How much time the rolling baseline looks at. It must be longer than your longest events. |
-| **Percentile** (`--baseline-percentile`) | 10 % | Used by *rolling* and *percentile*. |
+| **Baseline F0** (`--baseline`) | rolling | *rolling*: a smooth curve through the quiet (non-transient) frames of each cell; it follows photobleaching and slow drift, has no steps and does not climb into long responses (recommended for event detection). *min*: the cell's lowest value (FIJI protocol step 18). *percentile*: one low value for the whole recording. *window*: the mean over a chosen time period (e.g. before stimulation). |
+| **Rolling window** (`--baseline-window-s`) | 30 s | Changes slower than this are treated as baseline (bleaching), faster ones as signal. It must be longer than your longest events. |
+| **Percentile** (`--baseline-percentile`) | 10 % | Starting point of *rolling*; the value of *percentile*. |
 | **Window from / to** (`--baseline-t0`, `--baseline-t1`) | 0 – 10 s | Only for *window*. |
-| **Event threshold, k × noise** (`--k-sigma`) | 4 SD | How far above its own baseline noise a peak must rise. This makes the rule statistical: noisy cells need bigger peaks. Higher is stricter. |
+| **Smoothing** (`--smooth-method`, `--smooth-s`) | Savitzky–Golay, 0.7 s | Mild smoothing before baseline and event detection. It removes frame-to-frame camera noise but, unlike a moving average, keeps the height and timing of fast transients. *gaussian* and *mean* (moving average) are also available. |
+| **Background smoothing** (`--bg-smooth-s`) | 2 s | The background changes slowly; smoothing it keeps its noise out of every cell. 0 = off. |
+| **Event SNR, k × noise** (`--k-sigma`) | 5 SD | The event amplitude (ΔF/F0 at the peak) must be at least k times the cell's **baseline noise SD** (SNR = ΔF<sub>max</sub> / σ<sub>baseline</sub>). The noise is measured in each cell's quiet frames, slow fluctuations included, and follows its baseline: when a dim cell bleaches, its ΔF/F0 noise rises and so does its threshold. Higher is stricter. |
 | **Min. event amplitude** (`--min-amplitude`) | 10 % | The minimum peak height in ΔF/F0, whatever the noise. |
-| **Min. event width, FWHM** (`--min-width-s`) | 0.5 s | Rejects single-frame spikes and camera noise; Fluo-4 transients last seconds. |
+| **Min. prominence** (`--min-prominence`, `--k-prominence`) | 15 % and 3 SD | How far the peak must stand out from the dips on either side: at least 15 % ΔF/F0 **and** 3× the baseline noise. Removes small baseline fluctuations and ripples. |
+| **Fall between events** (`--min-rel-prominence`) | 50 % | Between two events the signal must fall back by at least half of the peak (dips are measured on a 1-s average, so a single noisy frame does not count). Shoulders, ripples and jitter on the crest or the decay of one transient are therefore not counted as extra events, while separate oscillations are. Spikes riding on a sustained elevation count when the dip between them is itself large (≥ 30 % and ≥ 8 SD). After a peak, the recorded intensity itself must also fall back by half of its rise, so a step that never comes down (a focus or ROI shift) is not an event. |
+| **Min. event width, FWHM** (`--min-width-s`) | 1 s | Rejects single-frame spikes and camera noise. Fluo-4 transients in these cells last seconds: of the clear events (SNR ≥ 8) in the test data, fewer than 1 % are shorter than 1 s. |
+| **Min. time between events** (`--min-distance-s`) | 2 s | Of two peaks closer than this, only the higher one is kept. |
+| **Ignore start / end** (`--edge-s`) | 1 s | Peaks this close to the start or end of the recording are ignored (shutter and edge artefacts). A peak whose rise started before the recording, or whose fall continues after it, is still detected if the recorded part of the rise (fall) is at least the minimum prominence; such events are marked in `events.csv` (`cut_by_recording`). A trace that is only decaying from the start (no rise recorded) has no event. |
 | **Responder: min. events** (`--min-events`) | 1 | Events a cell needs to count as *responding*. |
-| **QC: min. baseline SNR** (`--min-baseline-snr`) | 5 | A cell's background-corrected baseline must be at least 5× its own frame-to-frame noise; otherwise its ΔF/F would be mostly noise. Independent of the camera offset. |
+| **QC: cells at the image border** | always | Cells touching the edge of the image are excluded: they are partly outside the field and move in and out with drift. |
+| **QC: min. baseline SNR** (`--min-baseline-snr`) | 10 | A cell's background-corrected baseline must be at least 10× its own frame-to-frame noise. Cells only a few counts above the background are excluded: for them, a one-count error in the background changes ΔF/F0 by tens of percent, and their noise is as large as real responses. Independent of the camera offset. |
 | **QC: min. brightness vs bg** (`--min-contrast`) | 0 = off | Optional: the cell must be this percentage brighter than the background. It depends on the camera offset, which differs between camera settings (e.g. 10× binned recordings have an offset of ~800 counts), so it is off by default. |
 
-**How to judge these settings:** the summary box shows the **estimated false-event rate**. The same detector is run on the upside-down trace; calcium signals only go up, so anything found there is noise. Keep that rate low (below about 5–10%).
+**How to judge these settings:** the summary box shows the **estimated false-event rate**. The whole analysis, baseline included, is run on upside-down copies of the traces of the cells without events (2 × median − F). Calcium signals only go up, so anything found there comes from noise or artefacts (movement, focus), and the same sources make false events in the right-way-up traces as well; the rate per cell is scaled to all cells. Keep it low (below about 5–10 %). A high value means that the events of that recording cannot be told apart from its noise. The estimate is conservative: real negative-going signals (a cell that dims, a slow dip) also count as false events, so a few such cells can raise it; `est_false_responders` in `summary.json` gives the same estimate per cell, which is less sensitive to them. In the trace plot of a cell, the dashed orange line is its SNR threshold (k × noise).
 
 ### 6.4 Top cells (boxes)
 
@@ -273,7 +280,7 @@ Only controls which cells are boxed and listed. It does **not** change any stati
 
 | Option | What it does |
 |---|---|
-| **Rank by** (`--rank-by`) | Highest peak amplitude, most peaks, highest event rate, largest total activity (AUC), highest signal-to-noise, highest mean amplitude, highest max ΔF/F0, brightest, largest absolute brightness increase, brightest peak relative to background, or largest baseline decline. |
+| **Rank by** (`--rank-by`) | Default: **signal-to-noise** (largest event amplitude / baseline noise SD), so clean, clear responses come first and noisy cells cannot reach the top by chance. Also: highest peak amplitude, most peaks, highest event rate, largest total activity (AUC), highest mean amplitude, highest max ΔF/F0, brightest, largest absolute brightness increase, brightest peak relative to background, or largest baseline decline. |
 | **Only cells with value ≥** (`--min-value`) | A threshold in the unit of the chosen measure. |
 | **Show top N** (`--top-n`) | How many boxes; 0 means all cells that pass. |
 | **Responders only** | Rank only responding cells. |
@@ -417,14 +424,14 @@ OrganoCa_results\
 3. **Sample outline:** the mean image is log-scaled, uneven illumination and glow are removed by subtracting a very smooth (150 µm) version, the image is blurred (9 µm) and split into tissue and background with Otsu's method. Holes are filled; pieces smaller than 10% of the largest are dropped.
 4. **Cells:** Cellpose (cpsam) on the mean image and on the peak-ΔF/F0 map, merged; for coarse pixels with a ~12 µm size hint. Cells with less than half of their area inside the sample are removed.
 5. **Background ROI:** a band 5–60 µm outside the outline, minus cells and bright specks (above the median + 3 robust SD).
-6. **Intensity matrix:** the mean intensity F of every cell in every frame. The background is the **median** of the background ROI in each frame.
-7. **Background subtraction:** F<sub>c</sub>(t) = F(t) − F<sub>bg</sub>(t).
-8. **QC:** the baseline of F<sub>c</sub> must be at least 5× its frame-to-frame noise.
-9. **ΔF/F0 for event detection:** F0(t) is a running 10th percentile (30 s), refined by a local straight-line fit through the quiet frames. It follows bleaching and slow decay without lag.
-10. **Noise σ:** the SD of each cell's quiet baseline (iterative sigma clipping).
-11. **Events:** prominence ≥ k·σ, height ≥ the minimum amplitude, FWHM ≥ 0.5 s, at least 1 s apart. **Responder:** at least one event.
-12. **False-event estimate:** the same detector on each mirrored trace.
-13. **ΔF/Fmin** (group plots): (F<sub>s</sub> − Fmin)/Fmin, where F<sub>s</sub> is the background-corrected trace smoothed over 0.3 s and Fmin is its 1st percentile. **Peak ΔF/Fmin** of a cell is its value at the cell's highest event.
+6. **Intensity matrix:** the mean intensity F of every cell in every frame. The background is the **interquartile mean** of the background ROI in each frame (the mean of its middle 50 % of pixels): as robust to dust as the median, but not rounded to whole camera counts. It is smoothed over 2 s.
+7. **Background subtraction:** F<sub>c</sub>(t) = F(t) − F<sub>bg</sub>(t), then F<sub>s</sub> = F<sub>c</sub> smoothed with a Savitzky–Golay filter (0.7 s, 2nd order).
+8. **QC:** the baseline of F<sub>c</sub> must be at least 10× its frame-to-frame noise.
+9. **ΔF/F0 for event detection:** F0(t) is a smooth curve (Whittaker smoother, cut-off 30 s) fitted only through the quiet frames. Frames belonging to a transient (a run above the baseline + 1 SD that reaches + 4 SD) and 0.3 s around them are left out and bridged smoothly, so F0 follows bleaching without steps and does not follow oscillations or long responses. The curve is fitted coarse to fine (cut-off 90 → 60 → 30 s), so responses longer than 30 s are still recognised; at the start or end of a trace without quiet frames it is not extrapolated upwards in time. F0 is then centred in the noise of the quiet frames.
+10. **Noise σ<sub>baseline</sub>(t), per cell, self-consistently:** starting from the frame-to-frame noise, the quiet frames are found, their most frequent value (half-sample mode) is the centre, and the noise SD is the root-mean-square of the quiet frames below that centre (calcium signals only go up, so this part is pure noise, slow and correlated fluctuations included); repeated until the SD no longer changes. A dim cell with slowly wandering noise therefore gets its full noise, so its wandering is not counted as events; a cell that oscillates all the time keeps the noise of its troughs, so its oscillations are counted. σ<sub>baseline</sub>(t) = SD / F0(t).
+11. **Events:** a peak of ΔF/F0 with amplitude ≥ 5 σ<sub>baseline</sub> (SNR) and ≥ 10 %, prominence ≥ 15 % and ≥ 3 σ<sub>baseline</sub> (dips on a 1-s average), prominence ≥ 50 % of the amplitude (the signal falls at least halfway between two events) unless the dip itself is ≥ 30 % and ≥ 8 σ, a fall of the recorded intensity of ≥ 50 % of the rise, FWHM ≥ 0.5 s, ≥ 2 s from a higher peak, not within 1 s of the start or end; a side cut off by the start/end must have a recorded rise (fall) ≥ 15 %. With the baselines *min*, *percentile* and *window*, events are measured from the centre of the baseline noise. **Responder:** at least one event. **SNR of a cell:** its largest event amplitude / σ<sub>baseline</sub>.
+12. **False-event estimate:** the complete analysis on upside-down copies (2 × median − F<sub>c</sub>) of the cells without events; the number of events found there per cell × the number of cells.
+13. **ΔF/Fmin** (group plots): (F<sub>s</sub> − Fmin)/Fmin, where F<sub>s</sub> is the smoothed background-corrected trace and Fmin is its 1st percentile. **Peak ΔF/Fmin** of a cell is its value at the cell's highest event.
 14. **Group statistics:** one value per recording; Welch t-test, Mann–Whitney U, Hedges' g, Holm correction across group pairs. Pooled cells: Fisher's exact test, Mann–Whitney U and Cliff's δ.
 
 ---
@@ -450,8 +457,10 @@ A folder of 17 recordings (66 GB) is analysed in about 5 minutes. Without a GPU,
 - **Too many or too few cells:** adjust *cell prob. threshold* first, then *flow threshold*.
 - **Cells on dust or debris:** keep *only cells inside the sample* ticked; tighten or edit the outline, or raise *ignore pieces smaller than*.
 - **The outline misses part of the organoid:** lower the *tightness* (e.g. −0.05) or paint the missing part.
-- **The false-event rate is high:** raise *k × noise* or *min. amplitude*. Low-magnification recordings are noisier per cell.
-- **Obvious events are not detected:** lower *min. amplitude* or *k*, while watching the false-event rate.
+- **The false-event rate is high:** raise *event SNR (k)* or *min. prominence*. Low-magnification, binned recordings of dim cells over a high camera offset can be too noisy for single-cell events; in that case the low number of responders is a limit of the recording, not of the analysis.
+- **Known limits:** a slow rise that stays up (a sustained response, or a rise that is still going on when the recording ends) is not counted as an event, because no peak is recorded; cells that oscillate continuously in a very noisy trace can get a noise estimate that is too high and lose events.
+- **One transient is marked several times:** raise *fall between events* or *min. time between events*.
+- **Obvious events are not detected:** lower *min. prominence* or *event SNR*, while watching the false-event rate. Small oscillations (below 15 % ΔF/F0) are ignored on purpose with the default settings.
 - **Very large ΔF/F (hundreds of %):** usually a dim cell with a strong event; check that the orange band lies in medium.
 - **ΔF/Fmin traces slope downwards:** photobleaching or a decaying response; compare with ΔF/F0.
 - **Stimulated recordings without a pre-stimulus baseline:** compare stimulated vs control recordings (the groups). A continuous recording (30–60 s baseline → stimulus → continue) would allow `--baseline window`.
@@ -475,7 +484,7 @@ OrganoCa builds on:
 
 If OrganoCa contributed to a publication, thesis, poster or report, please cite it.
 
-> Rafieyan S. (2026). *OrganoCa: automated calcium-imaging analysis of organoids* (version 0.3.0) [Computer software]. https://github.com/saeedrafieyan/OrganoCa
+> Rafieyan S. (2026). *OrganoCa: automated calcium-imaging analysis of organoids* (version 0.4.0) [Computer software]. https://github.com/saeedrafieyan/OrganoCa
 <!-- After the first Zenodo release, add: https://doi.org/10.5281/zenodo.XXXXXXX -->
 
 - Always state the **version** you used (`organoca --version`), and cite the DOI of that version.

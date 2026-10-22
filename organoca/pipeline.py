@@ -57,9 +57,15 @@ class DetectParams:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
+# params.json format. Version 2 (OrganoCa 0.4): event detection by SNR; the meaning or default of
+# these settings changed, so values saved by older versions are not reused.
+PARAMS_VERSION = 2
+_CHANGED_IN_V2 = ("smooth_s", "k_sigma", "min_distance_s", "min_baseline_snr")
+
+
 @dataclass
 class RankParams:
-    metric: str = "max_amplitude_pct"
+    metric: str = "max_snr"                     # largest event amplitude / baseline noise SD
     top_n: int = 20
     min_value: float | None = None
     responders_only: bool = True
@@ -226,7 +232,10 @@ def write_results(od: Path, prep: dict, res: dict, params: Params, rank: RankPar
     pd.DataFrame(raw, columns=["Time_s", *cols, "Background"]).to_csv(od / "raw_intensity.csv", index=False)
     pd.DataFrame(dffm, columns=["Time_s", *cols]).to_csv(od / "dff_percent.csv", index=False)
     (od / "summary.json").write_text(json.dumps(summary, indent=2, default=float))
-    (od / "params.json").write_text(json.dumps({"analysis": params.to_dict(), "ranking": asdict(rank)}, indent=2))
+    from . import __version__
+
+    (od / "params.json").write_text(json.dumps({"version": PARAMS_VERSION, "organoca": __version__,
+                                                "analysis": params.to_dict(), "ranking": asdict(rank)}, indent=2))
     with pd.ExcelWriter(od / "results.xlsx", engine="xlsxwriter",
                         engine_kwargs={"options": {"nan_inf_to_errors": True}}) as xw:
         pd.DataFrame([summary]).T.rename(columns={0: "value"}).to_excel(xw, sheet_name="summary")
@@ -253,14 +262,35 @@ def write_results(od: Path, prep: dict, res: dict, params: Params, rank: RankPar
     return summary
 
 
+def load_params(od: Path) -> tuple[Params, RankParams, bool]:
+    """Settings saved with a recording: (analysis, ranking, saved_by_older_version).
+
+    Settings whose meaning or default changed since they were saved are replaced
+    by the current defaults, so old results are re-analysed with today's criteria.
+    """
+    pf = Path(od) / "params.json"
+    if not pf.exists():
+        return Params(), RankParams(), False
+    d = json.loads(pf.read_text())
+    a, r = dict(d.get("analysis", {})), dict(d.get("ranking", {}))
+    old = int(d.get("version", 1)) < PARAMS_VERSION
+    if old:
+        for k in _CHANGED_IN_V2:
+            a.pop(k, None)
+        if r.get("metric") == "max_amplitude_pct":      # the old default
+            r.pop("metric")
+    rank = RankParams(**{k: v for k, v in r.items() if k in RankParams.__dataclass_fields__})
+    return Params.from_dict(a), rank, old
+
+
 def analyze_saved(od: Path, params: Params | None = None, rank: RankParams | None = None, make_figures=True):
     """Re-run the analysis from saved intensities (no need to re-read the .nd2)."""
     od = Path(od)
     prep = load_prepared(od)
-    if params is None:
-        pf = od / "params.json"
-        params = Params.from_dict(json.loads(pf.read_text())["analysis"]) if pf.exists() else Params()
-    rank = rank or RankParams()
+    if params is None or rank is None:
+        p0, r0, _ = load_params(od)
+        params = params or p0
+        rank = rank or r0
     res = analyze(prep["F"], prep["bg"], prep["ring"], prep["times"], prep["labels"],
                   prep["meta"]["pixel_um"], params)
     return write_results(od, prep, res, params, rank, prep["meta"], make_figures)

@@ -38,9 +38,9 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from .analysis import Params, analyze  # noqa: E402
-from .figures import STYLE, _save  # noqa: E402
-from .pipeline import find_recordings, load_prepared, load_project, log as _log  # noqa: E402
-from .signal import smooth_time  # noqa: E402
+from .figures import STYLE, _save, complete_axis  # noqa: E402
+from .pipeline import find_recordings, load_params, load_prepared, load_project, log as _log  # noqa: E402
+from .signal import smooth_trace  # noqa: E402
 
 COMPARE_DIR = "group_comparisons"
 
@@ -186,10 +186,8 @@ def recording_data(od: str, params: dict | None, fmin_percentile: float = 1.0) -
     res = analyze(prep["F"], prep["bg"], prep["ring"], prep["times"], prep["labels"], prep["meta"]["pixel_um"], p)
     t = prep["times"]
     fps = 1.0 / np.median(np.diff(t))
-    F = np.asarray(prep["F"], np.float32)
-    Fc = F - prep["bg"][:, None] if p.background == "global" else (
-        F - p.neuropil_r * prep["ring"] if p.background == "local" else F)
-    Fs = smooth_time(Fc, max(1, int(round(p.smooth_s * fps))))
+    Fc = res["Fc"]                                  # same background correction as the analysis
+    Fs = smooth_trace(Fc, fps, p.smooth_s, p.smooth_method)
     floor = np.maximum(np.median(np.abs(Fc), 0) * 0.05, 1.0)
     fmin = np.maximum(np.percentile(Fs, fmin_percentile, axis=0), floor)
     dffmin = (Fs - fmin) / fmin * 100
@@ -304,6 +302,17 @@ def _pfmt(p):
     return "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
 
 
+def _group_ticks(labels, ns, width=11):
+    """Tick labels for a group axis: the label wrapped at its '/' and long words, then (n=...)."""
+    import textwrap
+
+    out = []
+    for x, n in zip(labels, ns):
+        parts = [textwrap.fill(part.strip(), width) for part in x.replace("_", " ").split("/")]
+        out.append("\n".join(parts + [f"(n={n})"]))
+    return out
+
+
 def _bars(ax, rec, groups, labels, metric, ylabel, tests=None):
     rng = np.random.default_rng(3)
     tops = []
@@ -315,26 +324,23 @@ def _bars(ax, rec, groups, labels, metric, ylabel, tests=None):
         ax.errorbar(i, m, yerr=sd, color="k", capsize=4, lw=0.9, zorder=2)
         ax.scatter(i + rng.uniform(-0.13, 0.13, len(v)), v, s=16, color="k", zorder=3)
         tops.append(max([m + sd, *(v.tolist() or [0])]))
-    import textwrap
-
     ax.set_xticks(range(len(groups)))
-    ticks = []
-    for g, x in zip(groups, labels):
-        parts = [textwrap.fill(part.strip(), 11) for part in x.replace("_", " ").split("/")]
-        ticks.append("\n".join(parts + [f"(n={int((rec.group == g).sum())})"]))
-    ax.set_xticklabels(ticks, fontweight="bold", fontsize=6.5)
+    ax.set_xticklabels(_group_ticks(labels, [int((rec.group == g).sum()) for g in groups]),
+                       fontweight="bold", fontsize=6.5)
+    ax.set_xlabel("Group (n = recordings)", fontweight="bold")
     ax.set_ylabel(ylabel, fontweight="bold")
     ax.set_xlim(-0.6, len(groups) - 0.4)
-    ymax = max(tops) if tops else 1
+    ymax = max(tops) if tops else 0
+    ymax = ymax * 1.03 if np.isfinite(ymax) and ymax > 0 else 1.0      # 3 %: the top dot stays whole
     if tests is not None and len(groups) == 2:
         t = tests[(tests.level == "recordings (main)") & (tests.metric == metric)]
         if len(t) and np.isfinite(t.iloc[0]["welch_t_p"]):
             p = t.iloc[0]["welch_t_p"]
-            y = ymax * 1.08
+            y = ymax * 1.05
             ax.plot([0, 0, 1, 1], [y * 0.98, y, y, y * 0.98], color="k", lw=0.8)
             ax.text(0.5, y * 1.01, f"{_pfmt(p)} (Welch)", ha="center", va="bottom", fontsize=7)
-            ymax = y * 1.12
-    ax.set_ylim(0, ymax * 1.05 if ymax > 0 else 1)
+            ymax = y * 1.12                               # room for the p-value text
+    complete_axis(ax, "y", 0.0, ymax)                     # 0 .. a labelled tick above bars, dots and bracket
 
 
 def _grid(datas, t_key="times"):
@@ -361,12 +367,15 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
         warnings.simplefilter("ignore", RuntimeWarning)      # NaN after the end of shorter recordings
         if "traces" in opts.plots:
             n = len(groups)
-            fig = plt.figure(figsize=(7.2, 1.75 * n + 2.0))
-            gs = fig.add_gridspec(n + 1, 1, height_ratios=[1] * n + [1.25], hspace=0.55,
-                                  top=1 - 0.45 / (1.75 * n + 2.0))
+            fig_h = 1.95 * n + 2.2
+            fig = plt.figure(figsize=(7.2, fig_h))
+            gs = fig.add_gridspec(n + 1, 1, height_ratios=[1] * n + [1.25], hspace=0.75,
+                                  top=1 - 0.45 / fig_h)
             axs = [fig.add_subplot(gs[i, 0]) for i in range(n)]
             ov = fig.add_subplot(gs[n, 0])
             ymin, ymax = 0, 10
+            ov_lo, ov_hi = 0.0, np.nan
+            t_end = max(float(d["times"][-1]) for d in datas)     # longest recording: common time axis
             traces_tab = {}
             for i, (g, lab) in enumerate(zip(groups, labels)):
                 ds = [d for d in datas if d["group"] == g]
@@ -402,24 +411,30 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
                     mu, se = np.where(ok, mu, np.nan), np.where(ok, se, np.nan)
                     ov.plot(tg, mu, color=LINE[i % len(LINE)], lw=1.4, label=f"{lab} (n={M.shape[1]})")
                     ov.fill_between(tg, mu - se, mu + se, color=LINE[i % len(LINE)], alpha=0.22, lw=0)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN mean
+                        lo_i, hi_i = np.nanmin(mu - se), np.nanmax(mu + se)
+                    if np.isfinite(lo_i) and np.isfinite(hi_i):
+                        ov_lo, ov_hi = min(ov_lo, lo_i), np.nanmax([ov_hi, hi_i])
                     traces_tab[f"{lab} | time_s"] = tg
                     traces_tab[f"{lab} | mean"] = mu
                     traces_tab[f"{lab} | SEM"] = se
                     traces_tab[f"{lab} | n_recordings"] = k
-                ax.set_ylabel(ylab, fontsize=7)
                 ax.set_title(f"{lab}   ({allc.shape[1]} responding cells from {len(ds)} "
                              f"recording{'s' if len(ds) != 1 else ''})", fontsize=8, loc="left", fontweight="bold")
+            # every panel: both axes labelled, same complete time scale (0 .. longest recording) and dF/F scale
+            for ax in [*axs, ov]:
+                complete_axis(ax, "x", 0.0, t_end, nbins=8)
+                ax.set_xlabel("Time (s)", fontsize=7)
+                ax.set_ylabel(ylab, fontsize=7)
             for ax in axs:
-                ax.set_ylim(ymin, ymax * 1.05)
+                complete_axis(ax, "y", min(0.0, ymin), ymax)
                 ax.axhline(0, color="0.5", lw=0.5, ls=":")
-                ax.set_xlim(left=0)
-            axs[-1].set_xlabel("Time (s)")
+            complete_axis(ov, "y", ov_lo, ov_hi if np.isfinite(ov_hi) and ov_hi > ov_lo else ov_lo + 10)
             ov.set_title("Mean of responding cells per group (± SEM across recordings; shown while at least "
                          "half of the group's recordings are still running)", fontsize=7, loc="left")
-            ov.set_xlabel("Time (s)")
-            ov.set_ylabel(ylab, fontsize=7)
-            ov.legend(frameon=False, fontsize=6.5)
-            ov.set_xlim(left=0)
+            if ov.get_legend_handles_labels()[0]:
+                ov.legend(frameon=False, fontsize=6.5)
             fig.suptitle(title, fontsize=9, y=0.995)
             _save(fig, fd / f"traces_{short.replace('/', '_')}")
             files["Traces"] = fd / f"traces_{short.replace('/', '_')}.png"
@@ -462,8 +477,16 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
                     ax.scatter(i + rng.uniform(-0.17, 0.17, len(d)), d, s=4, color=LINE[i % len(LINE)], lw=0)
                     ax.plot([i - 0.25, i + 0.25], [np.median(d)] * 2, color="k", lw=1.5)
             ax.set_xticks(range(len(groups)))
-            ax.set_xticklabels([f"{lab}\nn={len(d)}" for lab, d in zip(labels, data)], fontsize=7)
-            ax.set_ylabel(f"Peak {short} of each responding cell (%)")
+            ax.set_xticklabels(_group_ticks(labels, [len(d) for d in data], width=14), fontsize=7)
+            ax.set_xlim(-0.6, len(groups) - 0.4)
+            ax.set_xlabel("Group (n = responding cells)")
+            ax.set_ylabel(f"Peak {short} of each\nresponding cell (%)")
+            allv = np.concatenate(data) if data else np.zeros(0)
+            allv = allv[np.isfinite(allv)]
+            if len(allv):          # +2 %: the highest dot stays inside the axes
+                complete_axis(ax, "y", min(0.0, float(allv.min())), max(float(allv.max()) * 1.02, 1.0))
+            else:
+                complete_axis(ax, "y", 0.0, 1.0)
             if len(groups) == 2:
                 t = tests[(tests.level == "pooled cells") & (tests.metric == peak_col)]
                 if len(t):
@@ -476,14 +499,19 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
             files["Cells"] = fd / "cells_peak.png"
         if "cumulative" in opts.plots:
             fig, ax = plt.subplots(figsize=(3.6, 2.8))
+            vlo, vhi = 0.0, np.nan
             for i, (g, lab) in enumerate(zip(groups, labels)):
                 v = np.sort(cells.loc[(cells.group == g) & cells.responder, peak_col].dropna().to_numpy(float))
                 if len(v):
                     ax.step(v, np.arange(1, len(v) + 1) / len(v), where="post", color=LINE[i % len(LINE)],
-                            lw=1.3, label=lab)
+                            lw=1.3, label=lab, clip_on=False)      # the line at 1.0 is not cut by the frame
+                    vlo, vhi = min(vlo, float(v[0])), np.nanmax([vhi, float(v[-1])])
+            complete_axis(ax, "x", vlo, vhi if np.isfinite(vhi) and vhi > vlo else vlo + 1.0)
+            complete_axis(ax, "y", 0.0, 1.0)
             ax.set_xlabel(f"Peak {short} of responding cells (%)")
             ax.set_ylabel("Fraction of cells ≤ x")
-            ax.legend(frameon=False, fontsize=6.5)
+            if ax.get_legend_handles_labels()[0]:
+                ax.legend(frameon=False, fontsize=6.5, loc="lower right")
             ax.set_title(title, fontsize=7)
             fig.tight_layout()
             _save(fig, fd / "cumulative")
@@ -502,9 +530,8 @@ def _params_for(index: pd.DataFrame, params: Params | None, warnings: list) -> d
         return params.to_dict()
     seen = []
     for od in index.od:
-        f = Path(od) / "params.json"
-        if f.exists():
-            seen.append(json.loads(f.read_text())["analysis"])
+        if (Path(od) / "params.json").exists():
+            seen.append(load_params(od)[0].to_dict())
     if not seen:
         return Params().to_dict()
     first = seen[0]

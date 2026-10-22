@@ -631,12 +631,18 @@ class ProjectPanel(QWidget):
         p, d, r = self.main.rec.panel.current()
         a = ["--background", p.background, "--baseline", p.baseline, "--baseline-window-s", str(p.baseline_window_s),
              "--baseline-percentile", str(p.baseline_percentile), "--baseline-t0", str(p.baseline_t0),
-             "--baseline-t1", str(p.baseline_t1), "--k-sigma", str(p.k_sigma),
-             "--min-amplitude", str(p.min_amplitude * 100), "--min-width-s", str(p.min_width_s),
+             "--baseline-t1", str(p.baseline_t1), "--smooth-method", p.smooth_method,
+             "--smooth-s", str(p.smooth_s), "--bg-smooth-s", str(p.bg_smooth_s), "--k-sigma", str(p.k_sigma),
+             "--min-amplitude", str(p.min_amplitude * 100), "--k-prominence", str(p.k_prominence),
+             "--min-prominence", str(p.min_prominence * 100),
+             "--min-rel-prominence", str(p.min_rel_prominence * 100), "--min-width-s", str(p.min_width_s),
+             "--min-distance-s", str(p.min_distance_s), "--edge-s", str(p.edge_s),
              "--min-events", str(p.min_events), "--min-contrast", str(p.min_contrast * 100),
              "--min-baseline-snr", str(p.min_baseline_snr), "--rank-by", r.metric, "--top-n", str(r.top_n or 0)]
         if r.min_value is not None:
             a += ["--min-value", str(r.min_value)]
+        if not r.responders_only:
+            a += ["--all-cells"]
         if detection:
             a += ["--flow-threshold", str(d.flow_threshold), "--cellprob-threshold", str(d.cellprob_threshold),
                   "--sources", *d.sources, "--sample-smooth-um", str(d.sample_smooth_um),
