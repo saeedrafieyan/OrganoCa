@@ -266,7 +266,7 @@ Buttons:
 | **Fall between events** (`--min-rel-prominence`) | 50 % | Between two events the signal must fall back by at least half of the peak (dips are measured on a 1-s average, so a single noisy frame does not count). Shoulders, ripples and jitter on the crest or the decay of one transient are therefore not counted as extra events, while separate oscillations are. Spikes riding on a sustained elevation count when the dip between them is itself large (≥ 22.5 % and ≥ 8 SD). After a peak, the recorded intensity itself must also fall back by half of its rise, so a step that never comes down (a focus or ROI shift) is not an event. |
 | **Min. event width, FWHM** (`--min-width-s`) | 1 s | Rejects single-frame spikes and camera noise. Fluo-4 transients in these cells last seconds: of the clear events (SNR ≥ 8) in the test data, fewer than 1 % are shorter than 1 s. |
 | **Min. time between events** (`--min-distance-s`) | 2 s | Of two peaks closer than this, only the higher one is kept. |
-| **Ignore start / end** (`--edge-s`) | 1 s | Peaks this close to the start or end of the recording are ignored (shutter and edge artefacts). A peak whose rise started before the recording is still detected if at least 15 % and a third of its rise were recorded; a peak whose fall continues after the recording if its fall has visibly begun; such events are marked in `events.csv` (`cut_by_recording`). A trace that is only decaying from the start (no rise recorded) has no event. |
+| **Ignore start / end** (`--edge-s`) | 1 s | Peaks this close to the start or end of the recording are ignored (shutter and edge artefacts). A peak whose rise started before the recording is still detected if at least 15 % and a third of its rise were recorded; a peak whose fall continues after the recording if at least 15 % of its fall was recorded; such events are marked in `events.csv` (`cut_by_recording`). A trace that is only decaying from the start (no rise recorded) has no event. |
 | **Responder: min. events** (`--min-events`) | 1 | Events a cell needs to count as *responding*. |
 | **QC: cells at the image border** | always | Cells touching the edge of the image are excluded: they are partly outside the field and move in and out with drift. |
 | **QC: cells at background level** | always | Cells whose (smoothed, background-corrected) intensity falls to the background level at any time are excluded: their ΔF/F0 would be meaningless (−100 % or below). |
@@ -313,11 +313,11 @@ Each comparison is saved in `OrganoCa_results\group_comparisons\<name>\`, with a
 
 | Plot | File | Content |
 |---|---|---|
-| **ΔF/F traces** | `traces_dF_Fmin` | One panel per group: every responding cell in grey and their mean in black. Plus an overlay of the group means ± SEM (SEM across recordings). |
-| **Fraction of responding cells (%)** | `fraction_responding` | Bar = mean of the recordings ± SD, dot = one recording, n = number of recordings; Welch p for two groups. |
-| **Relative brightness change** | `brightness_change` | Mean peak ΔF/F of the responding cells: each cell at its highest event, averaged per recording. Bars and dots as above. |
+| **ΔF/F traces** | `traces_dF_Fmin` | One panel per group: every responding cell in grey and their mean in black. Plus an overlay of the group means ± SEM (mean of the recordings' means, SEM across recordings). Means are drawn only where all recordings of the group have data, so they do not jump where a shorter recording ends. If a few very bright cells go beyond the scale, the panel says where it is cut. |
+| **Fraction of responding cells (%)** | `fraction_responding` | Bar = mean of the recordings ± SD (the lower SD bar ends at 0), dot = one recording, n = number of recordings; uncorrected Welch p for two groups. |
+| **Relative brightness change** | `brightness_change` | Mean peak ΔF/F of the responding cells: each cell at its highest event, averaged per recording. Bars and dots as above; n counts only recordings with responding cells. |
 | **Overview** | `overview` | Brightness change and fraction responding side by side. |
-| **Cells** | `cells_peak` | Peak ΔF/F of every responding cell, pooled per group (violin + dots, median line). |
+| **Cells** | `cells_peak` | Peak ΔF/F of every responding cell, pooled per group (dots, median line, and a violin for groups of 5 or more cells). The pooled-cell p is descriptive only. |
 | **Cumulative** | `cumulative` | Cumulative distribution of the cells' peaks; further right means brighter. |
 | **Event rate** | `event_rate` | Events per cell per minute, per recording. |
 | **Activity** | `activity_auc` | Area under the events per cell per minute, per recording. |
@@ -326,7 +326,7 @@ Each comparison is saved in `OrganoCa_results\group_comparisons\<name>\`, with a
 
 | Sheet | Content |
 |---|---|
-| `overview` | Groups and their short labels, normalisation, notes. |
+| `overview` | Groups and their short labels, normalisation, notes, OrganoCa version. |
 | `group_summary` | Per group: number of recordings, cells and responders; mean, SD and SEM of fraction responding (%), brightness change, event rate, activity and number of cells. |
 | `statistics` | Every pair of groups. Recording level (main): Welch t-test and Mann–Whitney p, Holm-corrected across pairs, Hedges' g. Pooled cells (descriptive): Fisher's exact test for the fraction, Mann–Whitney + Cliff's δ for the peaks. |
 | `recordings` | One row per recording: group, cells, responders, fraction (%), mean / median peak ΔF/Fmin and ΔF/F0, event rate, AUC, synchrony, false-event rate, imaging settings. |
@@ -336,7 +336,7 @@ Each comparison is saved in `OrganoCa_results\group_comparisons\<name>\`, with a
 
 ### Checks and notes shown with every comparison
 
-- **Imaging settings** (objective, zoom, pixel size, exposure, gain, laser power) are read from the `.nd2` files. If they differ between the compared recordings (e.g. 10× vs 20×), a note says so. Fractions and ΔF/F remain comparable; absolute intensities do not.
+- **Imaging settings** (objective, zoom, pixel size, exposure, gain, laser power) are read from the `.nd2` files. If they differ between the compared recordings (e.g. 10× vs 20×), a note says so. Absolute intensities cannot be compared; fractions and ΔF/F are less affected, but dimmer or binned recordings can detect fewer responding cells.
 - **Fewer than 3 recordings in a group:** the group statistics are flagged as not meaningful.
 - **ΔF/Fmin and bleaching:** photobleaching or a decaying response raises ΔF/Fmin early in a recording, because Fmin is the cell's lowest point. If the traces slope downwards, also look at ΔF/F0.
 
@@ -416,6 +416,8 @@ OrganoCa_results\
 | `maps.npz`, `traces.npz`, `meta.json` | Internal data for re-analysis and the viewer. |
 | `figures\` | `traces_responders`, `traces_all`, `raster`, `top_cells_overlay` (boxes, green outline, orange background), `top_cells_traces`. |
 
+In every figure, each axis starts and ends on a labelled value and covers all the data; raster colour bars show arrows where values go beyond the scale.
+
 ---
 
 ## 11. How the numbers are computed
@@ -427,7 +429,7 @@ OrganoCa_results\
 5. **Background ROI:** a band 5–60 µm outside the outline, minus cells and bright specks (above the median + 3 robust SD).
 6. **Intensity matrix:** the mean intensity F of every cell in every frame. The background is the **interquartile mean** of the background ROI in each frame (the mean of its middle 50 % of pixels): as robust to dust as the median, but not rounded to whole camera counts. It is smoothed over 2 s.
 7. **Background subtraction:** F<sub>c</sub>(t) = F(t) − F<sub>bg</sub>(t), then F<sub>s</sub> = F<sub>c</sub> smoothed with a Savitzky–Golay filter (0.7 s, 2nd order).
-8. **QC:** the baseline of F<sub>c</sub> must be at least 10× its frame-to-frame noise.
+8. **QC:** the baseline of F<sub>c</sub> must be at least 10× its frame-to-frame noise; cells touching the image border, and cells whose smoothed intensity falls to the background level, are excluded.
 9. **ΔF/F0 for event detection:** F0(t) is a smooth curve (Whittaker smoother, cut-off 30 s) fitted only through the quiet frames. Frames belonging to a transient (a run above the baseline + 1 SD that reaches + 4 SD) and 0.3 s around them are left out and bridged smoothly, so F0 follows bleaching without steps and does not follow oscillations or long responses. The curve is fitted coarse to fine (cut-off 90 → 60 → 30 s), so responses longer than 30 s are still recognised. At the start or end of a trace without quiet frames it is not extrapolated upwards in time. F0 is then centred in the noise of the quiet frames.
 10. **Noise σ<sub>baseline</sub>(t), per cell, self-consistently:** starting from the frame-to-frame noise, the quiet frames are found, their most frequent value (half-sample mode) is the centre, and the noise SD is the root-mean-square of the quiet frames below that centre (calcium signals only go up, so this part is pure noise, slow and correlated fluctuations included); repeated until the SD no longer changes. A dim cell with slowly wandering noise therefore gets its full noise, so its wandering is not counted as events; a cell that oscillates all the time keeps the noise of its troughs, so its oscillations are counted. σ<sub>baseline</sub>(t) = SD / F0(t). Amplitude and noise are both measured on the lightly smoothed trace.
 11. **Events:** a peak of ΔF/F0 with amplitude ≥ 5 σ<sub>baseline</sub> (SNR) and ≥ 10 %, prominence ≥ 15 % and ≥ 3 σ<sub>baseline</sub> (dips on a 1-s average), prominence ≥ 50 % of the amplitude (the signal falls at least halfway between two events) unless the dip itself is ≥ 22.5 % and ≥ 8 σ, a fall of the recorded intensity of ≥ 50 % of the rise (over the 10 s before the peak), FWHM ≥ 1 s, ≥ 2 s from a higher peak, not within 1 s of the start or end; a peak whose rise started before the recording needs a recorded rise ≥ 15 % and ≥ a third of its amplitude, a peak whose fall is cut by the end needs a recorded fall ≥ 15 % and ≥ 3 σ (a ramp or a level still rising when the recording ends is not an event). With the baselines *min*, *percentile* and *window*, events are measured from the centre of the baseline noise. **Responder:** at least one event. **SNR of a cell:** its largest event amplitude / σ<sub>baseline</sub>.
@@ -459,7 +461,7 @@ A folder of 17 recordings (66 GB) is analysed in about 5 minutes. Without a GPU,
 - **Cells on dust or debris:** keep *only cells inside the sample* ticked; tighten or edit the outline, or raise *ignore pieces smaller than*.
 - **The outline misses part of the organoid:** lower the *tightness* (e.g. −0.05) or paint the missing part.
 - **The false-event rate is high:** raise *event SNR (k)* or *min. prominence*. Low-magnification, binned recordings of dim cells over a high camera offset can be too noisy for single-cell events; in that case the low number of responders is a limit of the recording, not of the analysis.
-- **Known limits:** a slow rise that stays up (a sustained response, or a rise that is still going on when the recording ends) is not counted as an event, because no peak is recorded; cells that oscillate continuously in a very noisy trace can get a noise estimate that is too high and lose events.
+- **Known limits:** a slow rise that stays up (a sustained response, or a rise that is still going on when the recording ends) is not counted as an event, because no peak is recorded; neither is a peak in the last seconds whose fall is not yet 15 %; cells that oscillate continuously in a very noisy trace can get a noise estimate that is too high and lose events.
 - **One transient is marked several times:** raise *fall between events* or *min. time between events*.
 - **Obvious events are not detected:** lower *min. prominence* or *event SNR*, while watching the false-event rate. Small oscillations (below 15 % ΔF/F0) are ignored on purpose with the default settings.
 - **Very large ΔF/F (hundreds of %):** usually a dim cell with a strong event; check that the orange band lies in medium.
