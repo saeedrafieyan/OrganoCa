@@ -6,6 +6,34 @@ All notable changes to OrganoCa are listed here. Versions follow
 - MINOR: new features.
 - PATCH: bug fixes.
 
+## [0.4.1] - 2026-10-23
+
+Results change slightly (a few peaks at the very end of a recording are no longer
+counted); re-analyse existing results (`organoca reanalyze <results>`).
+
+### Fixed (second review of the v0.4.0 results)
+- **Axes.** Every axis now starts and ends on a labelled value and covers all data: the
+  y axis no longer starts at 0 while a trace dips below it, and the time axis ends close
+  to the end of the recording (e.g. 0-105 s instead of 0-120 s for a 101-s recording).
+  Raster colour bars show arrows where values lie beyond the scale and start at 20 % or
+  more, so the noise of a quiet recording does not look like activity.
+- **Peaks cut by the end of the recording** now need a recorded fall of at least 15 %
+  (and 3x the noise), as a peak cut by the start needs a recorded rise of 15 %. A ramp
+  or a level that is still rising when the recording ends is no longer an event.
+- **QC:** cells whose intensity falls to the background level are excluded (their
+  dF/F0 would reach -100 % or below).
+- Recordings without responding cells report no mean amplitude (was 0 %).
+- **Group figures:** n counts only recordings with a value (brightness: recordings with
+  responding cells); mean traces are drawn only where all recordings have data (no
+  jumps where a recording ends); bars say mean ± SD and the lower SD bar ends at 0;
+  p values are marked as uncorrected; each group keeps its colour in every comparison;
+  a cut of the scale by very bright cells is stated; pooled-cell tests are marked as
+  descriptive; the OrganoCa version is in comparison.xlsx.
+- **Other figures:** rank numbers of the top-cell overlay no longer overlap or touch;
+  no colour bar for a single cell; exact scale bar; recording name on the top-cell
+  figure; an empty responder plot says so; the raster explains its dots; PDFs keep
+  images at 300 dpi; readable metric names in titles.
+
 ## [0.4.0] - 2026-10-22
 
 Results change: fewer, more reliable events and responders (see below). Re-analyse

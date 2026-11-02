@@ -16,8 +16,10 @@ F0(t)      baseline. Default 'rolling': a smooth curve (Whittaker smoother, cut-
 dF/F0      (Fc - F0) / F0, reported in %
 QC         cells whose background-corrected baseline is < min_baseline_snr times
            their own frame-to-frame noise are excluded (their dF/F0 would be mostly
-           noise). Independent of the camera offset. Optionally also a minimum
-           brightness relative to the background (min_contrast).
+           noise), as are cells touching the image border and cells whose smoothed
+           intensity falls to the background level (dF/F0 would be meaningless).
+           Independent of the camera offset. Optionally also a minimum brightness
+           relative to the background (min_contrast).
 noise      sigma_baseline: SD of the smoothed trace in its quiet frames (in camera
            counts, includes slow baseline wobble) divided by F0(t). The noise of
            dF/F0 therefore rises when a dim cell bleaches, as it does in the data.
@@ -379,12 +381,13 @@ def _find(x, sig, p: Params, fps, f0=None):
     props["prominences"] = prom
     props["left_bases"], props["right_bases"] = lb, rb
     # recorded part of a cut side: the rise must be well recorded (>= the minimum prominence and
-    # a third of the amplitude, so a decay from the start is not an event); of the fall after a
-    # peak cut by the end, it is enough that it has begun
+    # a third of the amplitude, so a decay from the start is not an event); the fall after a peak
+    # cut by the end must also reach the minimum prominence (a ramp still rising, or a level that
+    # stays up, at the end of the recording is not an event)
     ld_seen = np.array([amp[j] - x[:k + 1].min() for j, k in enumerate(pk)])
     rd_seen = np.array([amp[j] - x[k:].min() for j, k in enumerate(pk)])
     seen = (np.where(cut_l, ld_seen, np.inf) >= np.maximum(np.maximum(p.k_prominence * s_, p.min_prominence), amp / 3))
-    seen &= np.where(cut_r, rd_seen, np.inf) >= p.k_prominence * s_
+    seen &= np.where(cut_r, rd_seen, np.inf) >= np.maximum(p.k_prominence * s_, p.min_prominence)
     # the signal must fall back by min_rel_prominence of the peak between events, unless the
     # dip is large in itself (spike trains riding on a sustained elevation)
     separate = (prom >= p.min_rel_prominence * amp) | (prom >= np.maximum(1.5 * p.min_prominence, 8 * s_))
@@ -515,7 +518,9 @@ def cell_table(labels, pixel_um, F, Fc, F0, dff_s, sigma, events, n_false, times
         contrast = float(Fc[:, i - 1].mean() / bg_mean) if np.isfinite(bg_mean) and bg_mean > 0 else np.inf
         # cells cut by the image border are partly outside the field and shift in and out with drift
         border = r is not None and (r.bbox[0] == 0 or r.bbox[1] == 0 or r.bbox[2] >= H or r.bbox[3] >= W)
-        qc = contrast >= p.min_contrast and base_snr[i - 1] >= p.min_baseline_snr and not border
+        # a cell whose intensity falls to the background level cannot be measured (dF/F0 <= -100 %)
+        below = bool((Fs[:, i - 1] <= 0).any())
+        qc = contrast >= p.min_contrast and base_snr[i - 1] >= p.min_baseline_snr and not border and not below
         e = g.get_group(i) if (g is not None and i in g.groups) else events.iloc[0:0]
         ne = len(e)
         y0, x0, y1, x1 = r.bbox if r is not None else (0, 0, 0, 0)
@@ -530,6 +535,7 @@ def cell_table(labels, pixel_um, F, Fc, F0, dff_s, sigma, events, n_false, times
             "contrast_vs_bg": contrast,
             "baseline_snr": float(base_snr[i - 1]),
             "touches_border": bool(border),
+            "reaches_background": below,
             "baseline_counts": float(base_counts[i - 1]),
             "peak_counts": float(peak_counts[i - 1]),
             "peak_increase_counts": float(peak_increase[i - 1]),
@@ -588,9 +594,9 @@ def recording_summary(cells: pd.DataFrame, events: pd.DataFrame, sync: dict, tim
         "n_responders": int(len(resp)),
         "fraction_responding": float(len(resp) / len(cells)) if len(cells) else np.nan,
         "event_rate_per_min_all": float(cells.event_rate_per_min.mean()) if len(cells) else np.nan,
-        "event_rate_per_min_resp": float(resp.event_rate_per_min.mean()) if len(resp) else 0.0,
-        "mean_amplitude_pct": float(resp.mean_amplitude_pct.mean()) if len(resp) else 0.0,
-        "max_amplitude_pct_median": float(resp.max_amplitude_pct.median()) if len(resp) else 0.0,
+        "event_rate_per_min_resp": float(resp.event_rate_per_min.mean()) if len(resp) else np.nan,
+        "mean_amplitude_pct": float(resp.mean_amplitude_pct.mean()) if len(resp) else np.nan,
+        "max_amplitude_pct_median": float(resp.max_amplitude_pct.median()) if len(resp) else np.nan,
         "mean_fwhm_s": float(resp.mean_fwhm_s.mean()) if len(resp) else np.nan,
         "auc_pct_s_per_min": float(cells.auc_pct_s_per_min.mean()) if len(cells) else np.nan,
         "baseline_decline_pct": float(cells.baseline_decline_pct.median()) if len(cells) else np.nan,

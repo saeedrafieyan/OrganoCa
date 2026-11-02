@@ -313,22 +313,26 @@ def _group_ticks(labels, ns, width=11):
     return out
 
 
-def _bars(ax, rec, groups, labels, metric, ylabel, tests=None):
+def _bars(ax, rec, groups, labels, metric, ylabel, tests=None, fills=None):
     rng = np.random.default_rng(3)
-    tops = []
+    tops, ns = [], []
     for i, g in enumerate(groups):
         v = rec.loc[rec.group == g, metric].dropna().to_numpy(float)
+        ns.append(len(v))
         m = v.mean() if len(v) else 0
         sd = v.std(ddof=1) if len(v) > 1 else 0
-        ax.bar(i, m, width=0.62, color=BAR_FILL[i % len(BAR_FILL)], edgecolor="k", lw=1.3, zorder=1)
-        ax.errorbar(i, m, yerr=sd, color="k", capsize=4, lw=0.9, zorder=2)
-        ax.scatter(i + rng.uniform(-0.13, 0.13, len(v)), v, s=16, color="k", zorder=3)
+        fill = (fills or {}).get(g, BAR_FILL[i % len(BAR_FILL)])
+        ax.bar(i, m, width=0.62, color=fill, edgecolor="k", lw=1.3, zorder=1)
+        # these measures cannot be negative: the lower SD bar ends (with its cap) at 0
+        ax.errorbar(i, m, yerr=[[min(sd, m)], [sd]], color="k", capsize=4, lw=0.9, zorder=2)
+        if len(v):      # (an empty unclipped scatter would stretch the layout)
+            ax.scatter(i + rng.uniform(-0.13, 0.13, len(v)), v, s=16, color="k", zorder=3, clip_on=False)
         tops.append(max([m + sd, *(v.tolist() or [0])]))
     ax.set_xticks(range(len(groups)))
-    ax.set_xticklabels(_group_ticks(labels, [int((rec.group == g).sum()) for g in groups]),
-                       fontweight="bold", fontsize=6.5)
-    ax.set_xlabel("Group (n = recordings)", fontweight="bold")
-    ax.set_ylabel(ylabel, fontweight="bold")
+    ax.set_xticklabels(_group_ticks(labels, ns), fontweight="bold", fontsize=6.5)
+    per = "recordings with responding cells" if metric in ("mean_peak", "median_peak") else "recordings"
+    ax.set_xlabel(f"Group (n = {per})", fontweight="bold")
+    ax.set_ylabel(f"{ylabel}\nbars: mean ± SD (cut at 0), dots: recordings", fontweight="bold")
     ax.set_xlim(-0.6, len(groups) - 0.4)
     ymax = max(tops) if tops else 0
     ymax = ymax * 1.03 if np.isfinite(ymax) and ymax > 0 else 1.0      # 3 %: the top dot stays whole
@@ -338,7 +342,8 @@ def _bars(ax, rec, groups, labels, metric, ylabel, tests=None):
             p = t.iloc[0]["welch_t_p"]
             y = ymax * 1.05
             ax.plot([0, 0, 1, 1], [y * 0.98, y, y, y * 0.98], color="k", lw=0.8)
-            ax.text(0.5, y * 1.01, f"{_pfmt(p)} (Welch)", ha="center", va="bottom", fontsize=7)
+            ax.text(0.5, y * 1.01, f"{_pfmt(p)} (Welch t-test, uncorrected)", ha="center", va="bottom",
+                    fontsize=7)
             ymax = y * 1.12                               # room for the p-value text
     complete_axis(ax, "y", 0.0, ymax)                     # 0 .. a labelled tick above bars, dots and bracket
 
@@ -375,6 +380,8 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
             ov = fig.add_subplot(gs[n, 0])
             ymin, ymax = 0, 10
             ov_lo, ov_hi = 0.0, np.nan
+            colors = comp.get("colors") or {g: LINE[i % len(LINE)] for i, g in enumerate(groups)}
+            panel_max = []
             t_end = max(float(d["times"][-1]) for d in datas)     # longest recording: common time axis
             traces_tab = {}
             for i, (g, lab) in enumerate(zip(groups, labels)):
@@ -391,16 +398,21 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
                     if yi.shape[1]:
                         means.append(np.nanmean(yi, 1))
                 allc = np.concatenate(allc, 1) if allc else np.zeros((len(tg), 0))
-                # means are drawn only while at least half of the recordings still have data
-                nrec = sum((tg >= d["times"][0]) & (tg <= d["times"][-1]) for d in ds)
-                ok = nrec >= max(1, -(-len(ds) // 2))
+                # means are drawn only where every recording with responding cells has data (a
+                # recording that ends would otherwise make the mean jump)
+                ds_r = [d for d in ds if d[key].shape[1]]
+                ok = np.ones(len(tg), bool)
+                for d in ds_r:
+                    ok &= (tg >= d["times"][0]) & (tg <= d["times"][-1])
                 ax = axs[i]
+                panel_max.append(np.nan)
                 if allc.shape[1]:
                     ax.plot(tg, allc, color="0.82", lw=0.3, rasterized=True)
                     with np.errstate(all="ignore"):
                         ax.plot(tg, np.where(ok, np.nanmean(allc, 1), np.nan), color="k", lw=1.3)
-                    lo, hi = np.nanpercentile(allc, [0.5, 99.7])
+                    lo, hi = np.nanmin(allc), np.nanpercentile(allc, 99.7)
                     ymin, ymax = min(ymin, lo), max(ymax, hi)
+                    panel_max[-1] = float(np.nanmax(allc))
                 if means:
                     M = np.stack(means, 1)
                     k = np.isfinite(M).sum(1)
@@ -409,8 +421,8 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
                         mu = np.nanmean(M, 1)
                         se = np.where(k > 1, np.nanstd(M, 1, ddof=1) / np.sqrt(np.maximum(k, 1)), 0)
                     mu, se = np.where(ok, mu, np.nan), np.where(ok, se, np.nan)
-                    ov.plot(tg, mu, color=LINE[i % len(LINE)], lw=1.4, label=f"{lab} (n={M.shape[1]})")
-                    ov.fill_between(tg, mu - se, mu + se, color=LINE[i % len(LINE)], alpha=0.22, lw=0)
+                    ov.plot(tg, mu, color=colors[g], lw=1.4, label=f"{lab} (n={M.shape[1]})")
+                    ov.fill_between(tg, mu - se, mu + se, color=colors[g], alpha=0.22, lw=0)
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN mean
                         lo_i, hi_i = np.nanmin(mu - se), np.nanmax(mu + se)
@@ -420,19 +432,26 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
                     traces_tab[f"{lab} | mean"] = mu
                     traces_tab[f"{lab} | SEM"] = se
                     traces_tab[f"{lab} | n_recordings"] = k
-                ax.set_title(f"{lab}   ({allc.shape[1]} responding cells from {len(ds)} "
-                             f"recording{'s' if len(ds) != 1 else ''})", fontsize=8, loc="left", fontweight="bold")
+                src = (f"{len(ds)} recording{'s' if len(ds) != 1 else ''}" if len(ds_r) == len(ds)
+                       else f"{len(ds_r)} of {len(ds)} recordings")
+                ax.set_title(f"{lab}   ({allc.shape[1]} responding cell{'s' if allc.shape[1] != 1 else ''} "
+                             f"from {src}; grey: cells, black: mean of all cells where all recordings have data)",
+                             fontsize=8, loc="left", fontweight="bold")
             # every panel: both axes labelled, same complete time scale (0 .. longest recording) and dF/F scale
             for ax in [*axs, ov]:
                 complete_axis(ax, "x", 0.0, t_end, nbins=8)
                 ax.set_xlabel("Time (s)", fontsize=7)
                 ax.set_ylabel(ylab, fontsize=7)
-            for ax in axs:
+            for ax, pm in zip(axs, panel_max):
                 complete_axis(ax, "y", min(0.0, ymin), ymax)
                 ax.axhline(0, color="0.5", lw=0.5, ls=":")
+                top = ax.get_ylim()[1]
+                if np.isfinite(pm) and pm > top:     # a few very bright cells: say where the scale cuts
+                    ax.set_title(ax.get_title(loc="left") + f"\nscale cut at {top:g} %; the brightest cell "
+                                 f"reaches {pm:.0f} %", fontsize=8, loc="left", fontweight="bold")
             complete_axis(ov, "y", ov_lo, ov_hi if np.isfinite(ov_hi) and ov_hi > ov_lo else ov_lo + 10)
-            ov.set_title("Mean of responding cells per group (± SEM across recordings; shown while at least "
-                         "half of the group's recordings are still running)", fontsize=7, loc="left")
+            ov.set_title("Mean of the recordings' means per group (± SEM across recordings; shown where all "
+                         "of the group's recordings with responding cells have data)", fontsize=7, loc="left")
             if ov.get_legend_handles_labels()[0]:
                 ov.legend(frameon=False, fontsize=6.5)
             fig.suptitle(title, fontsize=9, y=0.995)
@@ -444,7 +463,7 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
             fig, axs = plt.subplots(1, len(metrics), figsize=((0.8 * len(groups) + 1.2) * len(metrics), 3.5),
                                     squeeze=False)
             for ax, (m, lab) in zip(axs[0], metrics):
-                _bars(ax, rec, groups, labels, m, lab, tests)
+                _bars(ax, rec, groups, labels, m, lab, tests, comp.get("fills"))
             fig.suptitle(title, fontsize=8)
             fig.tight_layout()
             _save(fig, fd / fname)
@@ -465,22 +484,23 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
         if "cells" in opts.plots:
             fig, ax = plt.subplots(figsize=(1.2 * len(groups) + 1.4, 3.0))
             rng = np.random.default_rng(5)
+            colors = comp.get("colors") or {g: LINE[i % len(LINE)] for i, g in enumerate(groups)}
             data = [cells.loc[(cells.group == g) & cells.responder, peak_col].to_numpy(float) for g in groups]
             for i, d in enumerate(data):
-                if len(d) >= 2:
+                if len(d) >= 5:      # a density needs a few values
                     vp = ax.violinplot([d], positions=[i], widths=0.8, showextrema=False)
                     for b in vp["bodies"]:
-                        b.set_facecolor(LINE[i % len(LINE)])
+                        b.set_facecolor(colors[groups[i]])
                         b.set_alpha(0.3)
                         b.set_edgecolor("none")
                 if len(d):
-                    ax.scatter(i + rng.uniform(-0.17, 0.17, len(d)), d, s=4, color=LINE[i % len(LINE)], lw=0)
+                    ax.scatter(i + rng.uniform(-0.17, 0.17, len(d)), d, s=4, color=colors[groups[i]], lw=0)
                     ax.plot([i - 0.25, i + 0.25], [np.median(d)] * 2, color="k", lw=1.5)
             ax.set_xticks(range(len(groups)))
             ax.set_xticklabels(_group_ticks(labels, [len(d) for d in data], width=14), fontsize=7)
             ax.set_xlim(-0.6, len(groups) - 0.4)
             ax.set_xlabel("Group (n = responding cells)")
-            ax.set_ylabel(f"Peak {short} of each\nresponding cell (%)")
+            ax.set_ylabel(f"Peak {short} of each\nresponding cell (%; line: median)")
             allv = np.concatenate(data) if data else np.zeros(0)
             allv = allv[np.isfinite(allv)]
             if len(allv):          # +2 %: the highest dot stays inside the axes
@@ -491,8 +511,9 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
                 t = tests[(tests.level == "pooled cells") & (tests.metric == peak_col)]
                 if len(t):
                     r = t.iloc[0]
-                    ax.set_title(f"{_pfmt(r['mann_whitney_p'])} (Mann-Whitney, cells pooled)\n"
-                                 f"δ = {r['effect_size']:+.2f}", fontsize=7)
+                    ax.set_title(f"{_pfmt(r['mann_whitney_p'])} (Mann-Whitney, cells pooled, uncorrected: "
+                                 f"descriptive only)\n"
+                                 f"Cliff's δ = {r['effect_size']:+.2f}", fontsize=7)
             fig.suptitle(title, fontsize=8)
             fig.tight_layout()
             _save(fig, fd / "cells_peak")
@@ -503,7 +524,8 @@ def make_figures(comp, fd: Path, opts: GroupOptions):
             for i, (g, lab) in enumerate(zip(groups, labels)):
                 v = np.sort(cells.loc[(cells.group == g) & cells.responder, peak_col].dropna().to_numpy(float))
                 if len(v):
-                    ax.step(v, np.arange(1, len(v) + 1) / len(v), where="post", color=LINE[i % len(LINE)],
+                    ax.step(v, np.arange(1, len(v) + 1) / len(v), where="post",
+                            color=(comp.get("colors") or {}).get(g, LINE[i % len(LINE)]),
                             lw=1.3, label=lab, clip_on=False)      # the line at 1.0 is not cut by the frame
                     vlo, vhi = min(vlo, float(v[0])), np.nanmax([vhi, float(v[-1])])
             complete_axis(ax, "x", vlo, vhi if np.isfinite(vhi) and vhi > vlo else vlo + 1.0)
@@ -548,6 +570,7 @@ def compare_groups(out_root, groups: list[str], name: str | None = None, level: 
     opts = opts or GroupOptions()
     out_root = Path(out_root)
     idx, level = recording_index(out_root, level, exclude)
+    every = order_groups(idx.group.unique().tolist())      # same colour for a group in every comparison
     idx = idx[idx.group.isin(groups)].reset_index(drop=True)
     groups = [g for g in groups if g in set(idx.group)]
     if len(groups) < 2:
@@ -615,8 +638,10 @@ def compare_groups(out_root, groups: list[str], name: str | None = None, level: 
     diff = [c for c in acq_cols if rec[c].map(lambda v: f"{v:.3g}" if isinstance(v, float) else str(v)).nunique() > 1]
     if diff:
         names = ", ".join(c.replace("acq_", "").replace("_", " ") for c in diff)
-        warnings.append(f"Imaging settings differ between recordings ({names}; see the 'settings' sheet). "
-                        "Fractions and relative (dF/F) values remain comparable; absolute intensities do not.")
+        warnings.append(f"Imaging settings differ between recordings ({names}; see the acq_ columns of the "
+                        "'recordings' sheet). "
+                        "Absolute intensities cannot be compared. Fractions and relative (dF/F) values are less "
+                        "affected, but dimmer or binned recordings can detect fewer responding cells.")
     for g, lab in zip(groups, labels):
         k = int((rec.group == g).sum())
         if k < 3:
@@ -628,7 +653,9 @@ def compare_groups(out_root, groups: list[str], name: str | None = None, level: 
     warnings.append("Main statistics use one value per recording (organoid). Pooled-cell tests are descriptive.")
 
     comp = {"name": name, "groups": groups, "labels": labels, "rec": rec, "cells": cells, "tests": tests,
-            "group_summary": gsum, "datas": datas, "warnings": warnings}
+            "group_summary": gsum, "datas": datas, "warnings": warnings,
+            "colors": {g: LINE[every.index(g) % len(LINE)] for g in groups},
+            "fills": {g: BAR_FILL[every.index(g) % len(BAR_FILL)] for g in groups}}
     out_dir = Path(out_dir) if out_dir else out_root / COMPARE_DIR / _safe(name)
     fd = out_dir / "figures"
     fd.mkdir(parents=True, exist_ok=True)
@@ -648,12 +675,14 @@ def _write_excel(path: Path, comp: dict, opts: GroupOptions, pdict: dict):
     rec, cells, tests, gsum = comp["rec"], comp["cells"], comp["tests"], comp["group_summary"]
     ylab, short = NORMS[opts.norm]
     with pd.ExcelWriter(path, engine="xlsxwriter", engine_kwargs={"options": {"nan_inf_to_errors": True}}) as xw:
+        from . import __version__
+
         ov = pd.DataFrame({"item": ["comparison", "groups", "normalisation", "brightness measure", "main unit",
-                                    *[f"note {i + 1}" for i in range(len(comp["warnings"]))]],
+                                    *[f"note {i + 1}" for i in range(len(comp["warnings"]))], "OrganoCa version"],
                            "value": [comp["name"], "; ".join(f"{lab} = {g}" for g, lab in
                                                              zip(comp["groups"], comp["labels"])),
                                      short, f"peak {short} of responding cells (at their highest event)",
-                                     "recording (organoid)", *comp["warnings"]]})
+                                     "recording (organoid)", *comp["warnings"], __version__]})
         ov.to_excel(xw, sheet_name="overview", index=False)
         gsum.to_excel(xw, sheet_name="group_summary", index=False)
         tests.to_excel(xw, sheet_name="statistics", index=False)

@@ -254,11 +254,12 @@ def write_results(od: Path, prep: dict, res: dict, params: Params, rank: RankPar
         figures.raster(times, res["dff_s"], cells[cells.qc_pass], events, fd / "raster", name)
         figures.top_cells_overlay(prep["maps"]["mean"], prep["labels"], ranked, rank.metric,
                                   fd / "top_cells_overlay",
-                                  f"{name}\nTop {len(ranked)} by {rank.metric}   "
+                                  f"{name}\nTop {len(ranked)} by "
+                                  f"{figures.metric_label(rank.metric).split(' (')[0].lower()}   "
                                   f"(green = sample outline, orange = background ROI)",
                                   meta.get("pixel_um"), sample=prep.get("sample_mask"),
                                   background=prep.get("bg_mask"))
-        figures.top_cell_traces(times, res["dff_s"], ranked, events, fd / "top_cells_traces")
+        figures.top_cell_traces(times, res["dff_s"], ranked, events, fd / "top_cells_traces", title=name)
     return summary
 
 
